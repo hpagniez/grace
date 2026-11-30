@@ -527,6 +527,8 @@ The tests, test for test:
 4. `npm run bench:gpui` on the GPUI build, reported not judged (guide R7.1).
 5. The record in `docs/checks/<date>-gpui-p4-exit.md`; every row of the tables above ticked or handed on by its Proof text; #278's State edited. The owner closes #283.
 
+What slice 11 did: the [exit check](../checks/2026-11-26-gpui-p4-exit.md), docs only. #236 holds, the listener is unchanged, and no parity row of P4 was open. Real Maven and Gradle listed and built a project on GitHub's Windows runner; on the owner's machine, watch mode's idle (on and off) and the bench ran. Still for a person: the debug run in the packaged build, F5, F10 and F11 in a real window, a CRLF in an opened XML value, a long `string` variable, and the Cargo bump's five checks (#407). No row is handed on by it.
+
 ## Redesigns
 
 Changes from Electron Grace's design (guide R3.6). The rows below are decided by this plan; each slice adds its own in its PR.
@@ -556,8 +558,8 @@ Changes from Electron Grace's design (guide R3.6). The rows below are decided by
 
 ## Open questions for the owner
 
-1. **Real build tools by hand.** CI and the tests use stand-in wrappers (porting rule 3). For slice 11, does the owner's machine have Maven, Gradle, a JDK or IntelliJ IDEA's Maven, for one real listing and Build each, and which of them should slice 11 run?
-2. **#283's Karate surface.** It names `-p`, the pom file. Grace passes `--no-pom` to every dry run and run (pom defaults R1.5, `build_args`) and never `-p`; P4 adds neither. Should the issue's line say `--no-pom`?
+1. **Real build tools by hand.** CI and the tests use stand-in wrappers (porting rule 3). For slice 11, does the owner's machine have Maven, Gradle, a JDK or IntelliJ IDEA's Maven, for one real listing and Build each, and which of them should slice 11 run? A read-only look found none of them on the machine. Answered in slice 11's session on 2026-11-26: "On CI's Windows"; see the [exit check](../checks/2026-11-26-gpui-p4-exit.md#real-build-tools).
+2. **#283's Karate surface.** It names `-p`, the pom file. Grace passes `--no-pom` to every dry run and run (pom defaults R1.5, `build_args`) and never `-p`; P4 adds neither. Should the issue's line say `--no-pom`? Asked in slice 11's session; not answered.
 
 ## Traps
 
