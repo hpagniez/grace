@@ -559,7 +559,7 @@ Changes from Electron Grace's design (guide R3.6). The rows below are decided by
 ## Open questions for the owner
 
 1. **Real build tools by hand.** CI and the tests use stand-in wrappers (porting rule 3). For slice 11, does the owner's machine have Maven, Gradle, a JDK or IntelliJ IDEA's Maven, for one real listing and Build each, and which of them should slice 11 run? A read-only look found none of them on the machine. Answered in slice 11's session on 2026-11-26: "On CI's Windows"; see the [exit check](../checks/2026-11-26-gpui-p4-exit.md#real-build-tools).
-2. **#283's Karate surface.** It names `-p`, the pom file. Grace passes `--no-pom` to every dry run and run (pom defaults R1.5, `build_args`) and never `-p`; P4 adds neither. Should the issue's line say `--no-pom`? Asked in slice 11's session; not answered.
+2. **#283's Karate surface.** It names `-p`, the pom file. Grace passes `--no-pom` to every dry run and run (pom defaults R1.5, `build_args`) and never `-p`; P4 adds neither. Should the issue's line say `--no-pom`? Answered in slice 11's session on 2026-11-30: "Yes, use --no-pom"; the line is changed.
 
 ## Traps
 
