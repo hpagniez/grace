@@ -746,7 +746,10 @@ describe("details: step through a group (#229 R4)", () => {
     pick(A);
     press("Next test with this error");
     expect(selectedKey()).toBe(B);
-    expect(group()!.textContent).toBe("2 of 3 tests failed with this error");
+    // the count alone: the pressed button keeps the focus, so its tooltip may be open inside the group
+    expect(group()!.querySelector("[aria-live=polite]")?.textContent).toBe(
+      "2 of 3 tests failed with this error",
+    );
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Next test with this error" }),
     );
