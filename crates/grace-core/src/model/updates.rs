@@ -691,4 +691,198 @@ mod tests {
         }
         assert_eq!(serde_json::to_value(UpdateStep::Restart).unwrap(), json!("restart"),);
     }
+
+    /// The contract's files in `test/fixtures/updates/`, written by Electron Grace's code (the README there). Not in the
+    /// TypeScript. The files Grace or the script writes are compared whole, so one byte of difference fails: a byte
+    /// order mark, a line end, the key order, an escaped character, a path's separators, a timestamp's form.
+    mod fixtures {
+        use super::*;
+        use crate::settings::parse_update_settings;
+
+        const RELEASES: &[u8] = include_bytes!("../../../../test/fixtures/updates/releases.json");
+        const APP_FILES_JSON: &[u8] = include_bytes!("../../../../test/fixtures/updates/app-files.json");
+        const PLAN: &[u8] = include_bytes!("../../../../test/fixtures/updates/plan.json");
+        const RESULT: &[u8] = include_bytes!("../../../../test/fixtures/updates/update-result.json");
+        const BACKUP: &[u8] = include_bytes!("../../../../test/fixtures/updates/backup.json");
+        const SWITCHING: &[u8] = include_bytes!("../../../../test/fixtures/updates/switching");
+
+        fn json(bytes: &[u8]) -> Value {
+            serde_json::from_slice(bytes).unwrap()
+        }
+
+        /// The update settings carried by the plan and the result: no channel picked.
+        fn carried() -> UpdateSettings {
+            UpdateSettings {
+                channel: None,
+                check_at_startup: true,
+                auto_update: true,
+                skipped: Some(v("1.0.0-rc.7")),
+                failed: None,
+                last_checked: Some("2026-12-04T10:00:00.000Z".into()),
+            }
+        }
+
+        #[test]
+        fn releases_json_gives_rc_4_to_rc_9() {
+            let expected: Vec<Release> = [
+                (
+                    "9",
+                    "2026-11-02T15:59:32Z",
+                    206_168_661,
+                    "41fcaece51f631a233fe07cb44c416adf2a136ffb07ba10f72b8c7a6ddfab67e",
+                ),
+                (
+                    "8",
+                    "2026-11-02T08:48:00Z",
+                    218_731_673,
+                    "65398f5413f80192545459e46d4b147f5039bec9f92d0875dae05cbe6bcae4db",
+                ),
+                (
+                    "7",
+                    "2026-10-31T12:03:13Z",
+                    218_728_547,
+                    "1ede0e2c03d99a674a443de952a975b8ae620defb90a95412fe6c8f55719e59d",
+                ),
+                (
+                    "6",
+                    "2026-10-30T13:47:58Z",
+                    218_723_645,
+                    "8494302521346df1da3d970555602ec2b73d0790ae18d491d4c32a0ea87c00d9",
+                ),
+                (
+                    "5",
+                    "2026-10-30T12:59:50Z",
+                    218_723_510,
+                    "6481ac9974107bb20d25521b854ea1866564b9fed1beee99a07314bf1531cc05",
+                ),
+                (
+                    "4",
+                    "2026-10-29T12:31:45Z",
+                    218_572_561,
+                    "5be03346e15099c1287391ceee57ee81de30fe4a7fb3981b906b77b19a9b9495",
+                ),
+            ]
+            .map(|(rc, published_at, size, sha256)| {
+                let version = format!("1.0.0-rc.{rc}");
+                Release {
+                    version: v(&version),
+                    prerelease: true,
+                    published_at: published_at.into(),
+                    url: format!(
+                        "https://github.com/hpagniez/grace/releases/download/v{version}/Grace-win32-x64-{version}.zip"
+                    ),
+                    size,
+                    sha256: sha256.into(),
+                }
+            })
+            .into();
+            assert_eq!(parse_releases(&json(RELEASES)), expected);
+        }
+
+        #[test]
+        fn releases_json_holds_what_the_filters_drop() {
+            let all = json(RELEASES);
+            let entry = |tag: &str| {
+                all.as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["tag_name"] == tag)
+                    .unwrap_or_else(|| panic!("no {tag}"))
+            };
+            assert_eq!(all.as_array().unwrap().len(), 9);
+            // rc.1 and rc.2 carry the zip of the app's old name
+            for tag in ["v1.0.0-rc.1", "v1.0.0-rc.2"] {
+                let name = entry(tag)["assets"][0]["name"].as_str().unwrap();
+                assert!(name.starts_with("karate-kid-"), "{name}");
+            }
+            // only `FIRST_UPDATER` drops rc.3: the same entry as rc.4 is installable
+            let renamed = entry("v1.0.0-rc.3").to_string().replace("1.0.0-rc.3", "1.0.0-rc.4");
+            assert_eq!(parse_releases(&json!([json(renamed.as_bytes())])).len(), 1);
+        }
+
+        #[test]
+        fn app_files_json_is_the_names_at_the_zips_root() {
+            assert_eq!(
+                APP_FILES_JSON,
+                br#"["chrome_100_percent.pak","chrome_200_percent.pak","d3dcompiler_47.dll","dxcompiler.dll","electron_wer.dll","ffmpeg.dll","Grace.exe","icudtl.dat","LICENSE","LICENSES.chromium.html","locales","resources","resources.pak","snapshot_blob.bin","v8_context_snapshot.bin","version","vk_swiftshader.dll","vk_swiftshader_icd.json","vulkan-1.dll"]"#
+            );
+            let names: Vec<String> = serde_json::from_slice(APP_FILES_JSON).unwrap();
+            assert_eq!(names.len(), 19);
+        }
+
+        #[test]
+        fn plan_json_is_what_electron_grace_writes() {
+            assert_eq!(
+                std::str::from_utf8(PLAN).unwrap(),
+                concat!(
+                    r#"{"pid":10948,"from":"1.0.0-rc.8","to":"1.0.0-rc.9","rollback":false,"restore":false,"#,
+                    r#""installDir":"S:\\Temp\\agent-work\\grace\\p5-slice-1\\plan\\Grâce Zoë","#,
+                    r#""stagingDir":"S:\\Temp\\agent-work\\grace\\p5-slice-1\\plan\\Grâce Zoë.update","#,
+                    r#""dataDir":"S:\\Temp\\agent-work\\grace\\p5-slice-1\\plan\\données","#,
+                    r#""updates":{"channel":null,"checkAtStartup":true,"autoUpdate":true,"skipped":"1.0.0-rc.7","#,
+                    r#""failed":null,"lastChecked":"2026-12-04T10:00:00.000Z"},"#,
+                    r#""exitTimeoutSec":60,"startTimeoutSec":120,"keepBackups":3}"#,
+                )
+            );
+            let plan = json(PLAN);
+            assert_eq!(plan["to"], "1.0.0-rc.9");
+            assert_eq!(
+                plan["installDir"],
+                r"S:\Temp\agent-work\grace\p5-slice-1\plan\Grâce Zoë"
+            );
+            assert_eq!(parse_update_settings(&plan["updates"]), carried());
+        }
+
+        #[test]
+        fn update_result_json_is_what_windows_powershell_writes() {
+            let lines = [
+                r#"{"#,
+                r#"    "from":  "1.0.0-rc.8","#,
+                r#"    "to":  "1.0.0-rc.9","#,
+                r#"    "rollback":  false,"#,
+                r#"    "ok":  false,"#,
+                r#"    "reverted":  true,"#,
+                r#"    "error":  "1.0.0-rc.9 didn\u0027t start within 2 minutes","#,
+                r#"    "updates":  {"#,
+                r#"                    "channel":  null,"#,
+                r#"                    "checkAtStartup":  true,"#,
+                r#"                    "autoUpdate":  true,"#,
+                r#"                    "skipped":  "1.0.0-rc.7","#,
+                r#"                    "failed":  null,"#,
+                r#"                    "lastChecked":  "2026-12-04T10:00:00.000Z""#,
+                r#"                }"#,
+                r#"}"#,
+            ];
+            // CRLF between the lines, none after the last
+            assert_eq!(std::str::from_utf8(RESULT).unwrap(), lines.join("\r\n"));
+            let result = json(RESULT);
+            assert_eq!(result["from"], "1.0.0-rc.8");
+            assert_eq!(result["to"], "1.0.0-rc.9");
+            assert_eq!(result["rollback"], false);
+            assert_eq!(result["ok"], false);
+            assert_eq!(result["reverted"], true);
+            assert_eq!(result["error"], "1.0.0-rc.9 didn't start within 2 minutes");
+            assert_eq!(parse_update_settings(&result["updates"]), carried());
+        }
+
+        #[test]
+        fn backup_json_is_what_windows_powershell_writes() {
+            assert_eq!(
+                std::str::from_utf8(BACKUP).unwrap(),
+                "{\r\n    \"version\":  \"1.0.0-rc.8\",\r\n    \"savedAt\":  \"2026-12-04T19:04:53.248Z\"\r\n}"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Backup>(BACKUP).unwrap(),
+                Backup {
+                    version: "1.0.0-rc.8".into(),
+                    saved_at: "2026-12-04T19:04:53.248Z".into(),
+                }
+            );
+        }
+
+        #[test]
+        fn switching_is_the_scripts_process_id_alone() {
+            assert_eq!(SWITCHING, b"31760");
+        }
+    }
 }
