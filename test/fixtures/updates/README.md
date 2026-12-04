@@ -10,6 +10,7 @@ Made on 2026-12-04, from `develop` at `c791266` (`switch.ps1` last changed in `b
 | `app-files.json` | `resources\app-files.json` of the released `Grace-win32-x64-1.0.0-rc.9.zip` (SHA-256 `41fcaece51f631a233fe07cb44c416adf2a136ffb07ba10f72b8c7a6ddfab67e`) |
 | `plan.json` | Written by `Updater.install` and `startSwitch`; the script was not started |
 | `update-result.json` | Written by `switch.ps1`'s `Write-Result` through `Write-Json`, Windows PowerShell 5.1.26100.9818: a switch to a version that did not start |
+| `update-result-ok.json` | The same, for a switch that worked (`Write-Result $true $null $false`) |
 | `backup.json` | Written by `switch.ps1`'s own backup statements, same PowerShell |
 | `switching` | Written by `switch.ps1`'s own `Write-Utf8 $switching "$PID"`, same PowerShell |
 
@@ -95,7 +96,7 @@ it("writes plan.json", async () => {
 });
 ```
 
-## `update-result.json`, `backup.json`, `switching`
+## `update-result.json`, `update-result-ok.json`, `backup.json`, `switching`
 
 Save this as `generate.ps1` in an empty folder outside the checkout, with a copy of `plan.json` beside it. It takes the functions and statements out of the script and never runs the script. Then, from the checkout:
 
@@ -125,6 +126,9 @@ foreach ($name in 'Write-Utf8', 'Write-Json', 'Write-Result') {
 $here = $PSScriptRoot
 Invoke-Expression (Get-Statement '$plan = Get-Content').Replace('$PSScriptRoot', '$here')
 $data = $Out; $backup = $Out; $switching = Join-Path $Out 'switching'
+# a switch that worked, then the failed one as update-result.json
+Write-Result $true $null $false
+Move-Item -LiteralPath (Join-Path $Out 'update-result.json') (Join-Path $Out 'update-result-ok.json') -Force
 Write-Result $false "$($plan.to) didn't start within 2 minutes" $true
 Invoke-Expression (Get-Statement '$savedAt = ')
 Invoke-Expression (Get-Statement "Write-Json (Join-Path `$backup 'backup.json')")

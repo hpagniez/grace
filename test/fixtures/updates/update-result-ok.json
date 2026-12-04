@@ -1,0 +1,16 @@
+{
+    "from":  "1.0.0-rc.8",
+    "to":  "1.0.0-rc.9",
+    "rollback":  false,
+    "ok":  true,
+    "reverted":  false,
+    "error":  null,
+    "updates":  {
+                    "channel":  null,
+                    "checkAtStartup":  true,
+                    "autoUpdate":  true,
+                    "skipped":  "1.0.0-rc.7",
+                    "failed":  null,
+                    "lastChecked":  "2026-12-04T10:00:00.000Z"
+                }
+}

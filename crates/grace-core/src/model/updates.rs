@@ -703,6 +703,7 @@ mod tests {
         const APP_FILES_JSON: &[u8] = include_bytes!("../../../../test/fixtures/updates/app-files.json");
         const PLAN: &[u8] = include_bytes!("../../../../test/fixtures/updates/plan.json");
         const RESULT: &[u8] = include_bytes!("../../../../test/fixtures/updates/update-result.json");
+        const RESULT_OK: &[u8] = include_bytes!("../../../../test/fixtures/updates/update-result-ok.json");
         const BACKUP: &[u8] = include_bytes!("../../../../test/fixtures/updates/backup.json");
         const SWITCHING: &[u8] = include_bytes!("../../../../test/fixtures/updates/switching");
 
@@ -795,7 +796,7 @@ mod tests {
                 let name = entry(tag)["assets"][0]["name"].as_str().unwrap();
                 assert!(name.starts_with("karate-kid-"), "{name}");
             }
-            // only `FIRST_UPDATER` drops rc.3: the same entry as rc.4 is installable
+            // rc.3 is the one that only `FIRST_UPDATER` drops: the same entry as rc.4 is installable
             let renamed = entry("v1.0.0-rc.3").to_string().replace("1.0.0-rc.3", "1.0.0-rc.4");
             assert_eq!(parse_releases(&json!([json(renamed.as_bytes())])).len(), 1);
         }
@@ -862,6 +863,34 @@ mod tests {
             assert_eq!(result["ok"], false);
             assert_eq!(result["reverted"], true);
             assert_eq!(result["error"], "1.0.0-rc.9 didn't start within 2 minutes");
+            assert_eq!(parse_update_settings(&result["updates"]), carried());
+        }
+
+        #[test]
+        fn update_result_ok_json_is_a_switch_that_worked() {
+            let lines = [
+                r#"{"#,
+                r#"    "from":  "1.0.0-rc.8","#,
+                r#"    "to":  "1.0.0-rc.9","#,
+                r#"    "rollback":  false,"#,
+                r#"    "ok":  true,"#,
+                r#"    "reverted":  false,"#,
+                r#"    "error":  null,"#,
+                r#"    "updates":  {"#,
+                r#"                    "channel":  null,"#,
+                r#"                    "checkAtStartup":  true,"#,
+                r#"                    "autoUpdate":  true,"#,
+                r#"                    "skipped":  "1.0.0-rc.7","#,
+                r#"                    "failed":  null,"#,
+                r#"                    "lastChecked":  "2026-12-04T10:00:00.000Z""#,
+                r#"                }"#,
+                r#"}"#,
+            ];
+            assert_eq!(std::str::from_utf8(RESULT_OK).unwrap(), lines.join("\r\n"));
+            let result = json(RESULT_OK);
+            assert_eq!(result["ok"], true);
+            assert_eq!(result["reverted"], false);
+            assert_eq!(result["error"], Value::Null);
             assert_eq!(parse_update_settings(&result["updates"]), carried());
         }
 
