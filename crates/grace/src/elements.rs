@@ -113,7 +113,7 @@ pub fn status_mark(
     let color = Theme::color(status.color(Theme::global(cx)));
     let mark = icon(status.icon(), size, color);
     let mark = if turns(status, reduce_motion) {
-        crate::spin::turning(mark).into_any_element()
+        crate::spin::turning(mark, cx).into_any_element()
     } else {
         mark.into_any_element()
     };
@@ -234,6 +234,37 @@ fn labelled(
     }
 }
 
+/// A button that reads as a link, as `link` of `ui.ts`: the text underlined, with no box of its own. Its text starts at
+/// the left, wrapped lines included: a button centres its text, and a long place centred line by line read as a
+/// broken paragraph (#220). `name` is its accessible name; `text` is what shows.
+pub fn link(id: impl Into<ElementId>, text: impl Into<SharedString>, name: impl Into<SharedString>) -> Button {
+    Button::new(id)
+        .ghost()
+        .cursor_pointer()
+        .accessibility_label(name.into())
+        .h_auto()
+        .min_w_0()
+        .flex_shrink(1.)
+        .px(px(0.))
+        .py(px(0.))
+        .justify_start()
+        .text_left()
+        // GPUI Kit's content is one centred line that never wraps: this child takes the width and wraps from the left
+        .child(link_text(text))
+}
+
+/// The link's text: the width of its button, wrapped and aligned from the left.
+pub(crate) fn link_text(text: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .whitespace_normal()
+        .text_left()
+        .underline()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(text.into())
+}
+
 /// An icon-only, borderless button, 28 px square or 24 px when `small` (R10.3), its icon `glyph_size` px (16 in
 /// `btnIcon` and the list rows' remove and delete, 14 in the console's and the panel's small buttons). `label` is its
 /// accessible name; give it the same tooltip with `tooltip::tooltip(..).focusable(|f| icon_button(..).track_focus(f))`.
@@ -259,6 +290,59 @@ pub fn icon_button(
         .h(px(side))
         .px_0()
         .accessibility_label(label)
+}
+
+/// A step's breakpoint toggle (step debugger R4.4): a 16 px button with a `failed` dot while the breakpoint is set,
+/// and the dot's outline under the pointer or with the keyboard's focus. `label` is its accessible name; give it the
+/// same tooltip with `tooltip::tooltip(..).focusable(|f| breakpoint_button(..).track_focus(f))`, whose handle is
+/// `focus`. `index` tells the buttons of a list apart; the debug selectors are `breakpoint-{index}` and, while set,
+/// `breakpoint-dot-{index}`.
+pub fn breakpoint_button(index: usize, label: impl Into<SharedString>, on: bool, focus: &gpui::FocusHandle) -> Button {
+    let group = SharedString::from(format!("breakpoint-{index}"));
+    Button::new(("breakpoint", index))
+        .ghost()
+        .cursor_pointer()
+        .group(group.clone())
+        .w(px(BREAKPOINT))
+        .h(px(BREAKPOINT))
+        .flex_none()
+        .px_0()
+        .rounded_full()
+        .accessibility_label(label.into())
+        .debug_selector(move || format!("breakpoint-{index}"))
+        .child(BreakpointDot {
+            index,
+            on,
+            group,
+            focus: focus.clone(),
+        })
+}
+
+/// The side of a breakpoint toggle (`size-4`).
+pub const BREAKPOINT: f32 = 16.;
+
+/// The toggle's dot, an element of its own as only a drawing has the window to ask where the focus is.
+#[derive(IntoElement)]
+struct BreakpointDot {
+    index: usize,
+    on: bool,
+    group: SharedString,
+    focus: gpui::FocusHandle,
+}
+
+impl gpui::RenderOnce for BreakpointDot {
+    fn render(self, window: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
+        let failed = Theme::color(Theme::global(cx).tokens.failed);
+        let index = self.index;
+        let dot = div().size(px(10.)).rounded_full().border_1().border_color(failed);
+        if self.on {
+            dot.bg(failed).debug_selector(move || format!("breakpoint-dot-{index}"))
+        } else if ring_shown(&self.focus, window) {
+            dot
+        } else {
+            dot.opacity(0.).group_hover(self.group, |s| s.opacity(1.))
+        }
+    }
 }
 
 /// A checkbox's box, as a browser draws `<input type="checkbox">`.

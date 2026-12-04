@@ -6,8 +6,11 @@
 //! (`aria_active_descendant`), so a screen reader follows the rows as it did. The rows' buttons are out of the tab
 //! order, as they were (VL-11).
 //!
-//! The debug button, the breakpoint dot (phase P4), "Open in VS Code" from a row's menu (P3) and the sub-folder
-//! buttons of an empty project (P4) come with their phases (P2 plan, Redesigns).
+//! A row's menu, "Open in VS Code", is GPUI Kit's `PopupMenu`, opened by the Tree itself: Kit's `ContextMenu` opens only
+//! on a right press, and the menu key must open it from the focus row (OT-01, P3 plan, Redesigns, `tree`).
+//!
+//! A row has its Debug button before its Run button (step debugger R5.1), and a pause opens the way to the paused
+//! test.
 use crate::elements::Off as _;
 use gpui_component::scroll::ScrollableElement as _;
 use std::collections::HashSet;
@@ -15,24 +18,29 @@ use std::rc::Rc;
 
 use gpui::accesskit::Role;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement,
-    Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    UniformListScrollHandle, Window, div, point, prelude::FluentBuilder as _, px, uniform_list,
+    Anchor, AnyElement, Context, DismissEvent, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle, Window, anchored,
+    deferred, div, point, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use grace_core::editor::editor_place;
+use grace_core::karate::tree::find_node;
+use grace_core::model::events::Breakpoint;
 use grace_core::model::flaky::FLAKY_TITLE;
 use grace_core::model::node::{NodeKind, Status};
 use grace_core::model::status::derive_status;
 use grace_core::model::tags::FilterState;
 use grace_core::rows::{
-    TreeRow, Turned, View, ancestors, anchored_scroll_top, feature_of, flaky_chip, label_of, leaves, page_rows,
-    row_matches, row_name, status_label, survivor, tree_rows,
+    TreeRow, Turned, View, ancestors, anchored_scroll_top, breakpoint_keys, feature_of, flaky_chip, label_of, leaves,
+    page_rows, row_matches, row_name, status_label, survivor, tree_rows,
 };
 use grace_core::state::AppState;
 
 use crate::app::Grace;
 use crate::assets::Icon;
-use crate::elements::{MarkStatus, icon, status_mark};
+use crate::elements::{ButtonKind, ButtonSize, MarkStatus, button, icon, status_mark};
 use crate::theme::{METRICS, Theme};
 use crate::tooltip::{Side, cut, tooltip};
 
@@ -44,8 +52,10 @@ const EMPTY_HINT: &str = "Grace looks for .feature files under the project folde
 pub const PAD: f32 = 8.;
 /// px a level indents its rows.
 pub const INDENT: f32 = 16.;
+/// What the breakpoint dot says to assistive technology.
+pub const HAS_BREAKPOINTS: &str = "Has breakpoints";
 /// What a row's keys do beside moving, said to assistive technology (VL-22).
-pub const SHORTCUTS: &str = "Control+Enter";
+pub const SHORTCUTS: &str = "Control+Enter Control+Shift+Enter";
 
 /// The run in progress, or the last: the features it may no longer open, and how many failed keys it has read
 /// (#224 R3).
@@ -54,6 +64,13 @@ struct RunTrack {
     id: Option<String>,
     done: HashSet<String>,
     read: usize,
+}
+
+/// The open row menu: GPUI Kit's `PopupMenu` and where it was asked for, in window pixels.
+struct RowMenu {
+    view: Entity<PopupMenu>,
+    at: Point<Pixels>,
+    _dismissed: Subscription,
 }
 
 pub struct Tree {
@@ -79,8 +96,12 @@ pub struct Tree {
     seen_reveals: u32,
     seen_pause: (Option<String>, u32),
     seen_filter: Option<FilterState>,
+    /// The rows with the breakpoint dot, and the tree count and breakpoints they were worked out from.
+    dotted: HashSet<String>,
+    dotted_from: (u64, Vec<Breakpoint>),
     /// The selected row scrolls into view once the rows are built (VL-20, a pause, a reveal).
     reveal_selected: bool,
+    menu: Option<RowMenu>,
     _observe: Subscription,
 }
 
@@ -110,7 +131,10 @@ impl Tree {
             seen_reveals: state.reveals,
             seen_pause: (None, 0),
             seen_filter: None,
+            dotted: HashSet::new(),
+            dotted_from: (0, Vec::new()),
             reveal_selected: false,
+            menu: None,
             _observe: observe,
         };
         tree.follow(&state);
@@ -179,6 +203,21 @@ impl Tree {
             self.seen_filter = Some(state.filter.clone());
         }
         self.build(state);
+        self.mark_breakpoints(state);
+    }
+
+    /// The rows with the breakpoint dot, found again only when the tests or the breakpoints changed (step debugger
+    /// R5.2), never as a row is drawn.
+    fn mark_breakpoints(&mut self, state: &AppState) {
+        let (trees, breakpoints) = &self.dotted_from;
+        if *trees == state.trees && *breakpoints == state.breakpoints {
+            return;
+        }
+        self.dotted = state
+            .tree
+            .as_ref()
+            .map_or_else(HashSet::new, |t| breakpoint_keys(t, &state.breakpoints));
+        self.dotted_from = (state.trees, state.breakpoints.clone());
     }
 
     /// A run opens the feature it started in, and each feature where one of its tests fails, once (#224 R3). The
@@ -212,6 +251,10 @@ impl Tree {
     fn build(&mut self, state: &AppState) {
         let from = (state.trees, state.filter.clone(), self.turns);
         if self.built.as_ref() != Some(&from) {
+            // another project or a new tree: a menu for the old one is gone
+            if self.built.as_ref().map(|b| b.0) != Some(state.trees) {
+                self.menu = None;
+            }
             self.built = Some(from);
             let before = Rc::clone(&self.keys);
             let rows = match &state.tree {
@@ -287,6 +330,26 @@ impl Tree {
         self.grace.update(cx, |g, cx| g.select(key, cx));
     }
 
+    /// "Open <folder>/", for a Karate project found below an empty one (SO-01, SO-02). Off while Grace is busy.
+    fn offer(&self, folder: &str, state: &AppState, cx: &Context<Self>) -> AnyElement {
+        let selector = part("open-subfolder", folder);
+        let (grace, name) = (self.grace.clone(), folder.to_owned());
+        let open = button(
+            selector.clone(),
+            format!("Open {folder}/"),
+            ButtonKind::Plain,
+            ButtonSize::Small,
+        )
+        .off(busy(state))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            grace.update(cx, |g, cx| g.open_subfolder(name.clone(), cx));
+        }));
+        div()
+            .debug_selector(move || selector.to_string())
+            .child(open)
+            .into_any_element()
+    }
+
     /// Moves to row `index` as an arrow key does: in view, the focus row from the keyboard, selected (VL-07).
     fn move_to(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(key) = self.keys.get(index).cloned() else {
@@ -305,7 +368,7 @@ impl Tree {
         }
     }
 
-    fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.grace.read(cx).state.clone();
         let Some(f) = self.focus_index(&state) else { return };
         let k = &e.keystroke;
@@ -332,6 +395,13 @@ impl Tree {
             {
                 self.move_to(to, cx);
             }
+        } else if (k.key == "menu" || (m.shift && k.key == "f10")) && !m.control && !m.platform && !m.alt {
+            // the menu key and Shift+F10, on the focus row: a folder has no menu, so the key goes on
+            self.scroll.scroll_to_item(f, ScrollStrategy::Nearest);
+            let (key, at) = (self.keys[f].clone(), self.row_menu_at(f));
+            if self.open_menu(&key, at, window, cx) {
+                cx.stop_propagation();
+            }
         } else if plain && matches!(k.key.as_str(), "enter" | "space") {
             cx.stop_propagation();
             // a key that does not move still brings a scrolled-away row back
@@ -346,18 +416,19 @@ impl Tree {
         }
     }
 
-    /// The tree's own keys on the focus row: Ctrl+Enter runs it (VL-10), Right and Left open, close and move to a
-    /// child or the parent (VL-08). True when handled.
+    /// The tree's own keys on the focus row: Ctrl+Enter runs it (VL-10) and with Shift debugs it (step debugger
+    /// R5.1), Right and Left open, close and move to a child or the parent (VL-08). True when handled.
     fn row_key(&mut self, e: &KeyDownEvent, f: usize, state: &AppState, cx: &mut Context<Self>) -> bool {
         let k = &e.keystroke;
         let m = k.modifiers;
         let row = self.rows[f].clone();
         let Some(tree) = &state.tree else { return false };
         let node = row.node(tree);
-        if m.control && !m.shift && k.key == "enter" {
-            // as the run button does: nothing where it is missing or disabled
+        if m.control && k.key == "enter" {
+            // as the run and Debug buttons do: nothing where they are missing or disabled
             if !busy(state) && row_matches(node, &state.filter) {
-                self.grace.update(cx, |g, cx| g.run(row.key.clone(), cx));
+                let press = if m.shift { Grace::debug } else { Grace::run };
+                self.grace.update(cx, |g, cx| press(g, row.key.clone(), cx));
             }
             return true;
         }
@@ -390,6 +461,62 @@ impl Tree {
         }
     }
 
+    /// Opens the row's menu at `at`: "Open in VS Code" for a test, an outline or a feature, nothing for a folder
+    /// (OT-01 to OT-04). The place is worked out now and the file checked when the item is chosen, as Electron Grace's
+    /// main did. The selection and the focus row stay where they were (open-in-editor-from-tree R1.3).
+    fn open_menu(&mut self, key: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let state = self.grace.read(cx).state.clone();
+        let Some(place) = state
+            .tree
+            .as_ref()
+            .and_then(|t| find_node(t, key))
+            .and_then(|n| editor_place(n, &state))
+        else {
+            return false;
+        };
+        let grace = self.grace.clone();
+        let view = PopupMenu::build(window, cx, move |menu, _, _| {
+            menu.item(
+                PopupMenuItem::new(crate::details::OPEN_IN_EDITOR).on_click(move |_, _, cx| {
+                    let place = place.clone();
+                    grace.update(cx, |g, cx| g.open_in_editor(place.file, place.line, cx));
+                }),
+            )
+        });
+        view.focus_handle(cx).focus(window, cx);
+        let dismissed = cx.subscribe_in(&view, window, |tree, menu, _: &DismissEvent, window, cx| {
+            // the focus goes back to the tree unless a click out of the menu already put it elsewhere
+            let elsewhere = window
+                .focused(cx)
+                .is_some_and(|f| !menu.focus_handle(cx).contains_focused(window, cx) && f != menu.focus_handle(cx));
+            tree.menu = None;
+            if !elsewhere {
+                window.focus(&tree.focus, cx);
+            }
+            cx.notify();
+        });
+        self.menu = Some(RowMenu {
+            view,
+            at,
+            _dismissed: dismissed,
+        });
+        cx.notify();
+        true
+    }
+
+    /// Where the menu key shows the menu: under the focus row, at the start of its name.
+    fn row_menu_at(&self, index: usize) -> Point<Pixels> {
+        let list = self.scroll.0.borrow().base_handle.bounds();
+        let v = self.view();
+        let level = self.rows[index].level;
+        // the scroll to the row is not applied yet: a row out of view gets the menu at the list's edge
+        let y = (PAD + (index + 1) as f32 * ROW_HEIGHT - v.scroll_top).clamp(0., f32::from(list.size.height));
+        point(
+            list.left() + px(8. + (level - 1) as f32 * INDENT + 2. * ROW_HEIGHT),
+            list.top() + px(y),
+        )
+    }
+
     /// A click on a row: the row is the focus row, not from the keyboard, and the tree takes the focus.
     fn clicked(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.active = Some(key.to_owned());
@@ -409,10 +536,21 @@ fn kind_icon(kind: NodeKind, open: bool) -> Option<Icon> {
     }
 }
 
-/// A row's run button is muted, and green on the selected row, the row under the pointer and the focus row
-/// (`Tree.tsx`'s `group-hover`, `group-focus-within`).
-fn run_is_green(selected: bool, hovered: bool, focus_row: bool) -> bool {
+/// A row's buttons are muted, and in their colour (Run green, Debug the running one) on the selected row, the row
+/// under the pointer and the focus row (`Tree.tsx`'s `group-hover`, `group-focus-within`).
+fn lit(selected: bool, hovered: bool, focus_row: bool) -> bool {
     selected || hovered || focus_row
+}
+
+/// One of a row's two buttons.
+struct RowAction {
+    /// The first word of the button's name: "Debug <name>", "Run <name>".
+    verb: &'static str,
+    keys: &'static str,
+    icon: Icon,
+    /// Its colour on a lit row.
+    lit: u32,
+    press: fn(&mut Grace, String, &mut Context<Grace>),
 }
 
 fn busy(state: &AppState) -> bool {
@@ -431,6 +569,11 @@ pub fn mark(s: Status) -> MarkStatus {
     }
 }
 
+/// A test's mark: its status', or the pause's while a debug run waits in it.
+pub fn mark_of(s: Status, paused: bool) -> MarkStatus {
+    if paused { MarkStatus::Paused } else { mark(s) }
+}
+
 /// An id unique to a row's part.
 fn part(what: &str, key: &str) -> SharedString {
     SharedString::from(format!("{what}:{key}"))
@@ -447,7 +590,7 @@ impl Render for Tree {
                 .size_full()
                 .flex_1()
                 .min_h_0()
-                .overflow_hidden()
+                .overflow_y_scroll()
                 .p_2()
                 .child(child)
                 .into_any_element()
@@ -479,22 +622,39 @@ impl Render for Tree {
             );
         };
         if leaves(tree).is_empty() {
+            // the hint, then the Karate projects found below the folder (sub-folder offer R3)
+            let below = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(
+                    // a label, so a screen reader reads the hint as it read Electron Grace's (PU-28)
+                    div()
+                        .id("tree-empty-hint")
+                        .debug_selector(|| "tree-empty-hint".into())
+                        .role(Role::Label)
+                        .aria_value(EMPTY_HINT)
+                        .text_size(px(METRICS.text_xs.size))
+                        .text_color(Theme::color(t.muted))
+                        .child(EMPTY_HINT),
+                )
+                .when(!state.subfolders.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap_2()
+                            .children(state.subfolders.iter().map(|folder| self.offer(folder, &state, cx))),
+                    )
+                });
             return message(
                 crate::ui::empty_state(
                     "tree-empty",
                     Icon::FileSearch,
                     "No feature files found",
-                    Some(
-                        // a label, so a screen reader reads the hint as it read Electron Grace's (PU-28)
-                        div()
-                            .id("tree-empty-hint")
-                            .role(Role::Label)
-                            .aria_value(EMPTY_HINT)
-                            .text_size(px(METRICS.text_xs.size))
-                            .text_color(Theme::color(t.muted))
-                            .child(EMPTY_HINT)
-                            .into_any_element(),
-                    ),
+                    Some(below.into_any_element()),
                     cx,
                 )
                 .into_any_element(),
@@ -533,11 +693,54 @@ impl Render for Tree {
                 .min_h_0(),
             )
             .vertical_scrollbar(&self.scroll)
+            .children(self.menu.as_ref().map(|m| {
+                // as GPUI Kit's `ContextMenu` draws its menu: above everything, kept inside the window
+                deferred(
+                    anchored().child(
+                        div()
+                            .w(window.bounds().size.width)
+                            .h(window.bounds().size.height)
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                            .child(
+                                anchored()
+                                    .position(m.at)
+                                    .snap_to_window_with_margin(px(8.))
+                                    .anchor(Anchor::TopLeft)
+                                    .child(div().debug_selector(|| "row-menu".into()).child(m.view.clone())),
+                            ),
+                    ),
+                )
+                .with_priority(gpui_base::POPUP_PRIORITY)
+            }))
             .into_any_element()
     }
 }
 
 impl Tree {
+    /// A row's Debug or Run button with its tooltip, its icon in `color`; off while Grace is busy.
+    fn action(&self, a: RowAction, key: &str, label: &str, color: u32, off: bool, me: Entity<Tree>) -> AnyElement {
+        let grace = self.grace.clone();
+        let (verb, press) = (a.verb.to_ascii_lowercase(), a.press);
+        let selector = part(&verb, key);
+        let tip = format!("{} {label} ({})", a.verb, a.keys);
+        let key = key.to_owned();
+        tooltip(part(&format!("{verb}-tip"), &key), Some(SharedString::from(tip)))
+            .side(Side::Left)
+            .child(
+                row_button(selector.clone(), format!("{} {label}", a.verb))
+                    .debug_selector(move || selector.to_string())
+                    .child(crate::elements::glyph(a.icon, 14.).text_color(Theme::color(color)))
+                    .off(off)
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        me.update(cx, |tree, cx| tree.clicked(&key, window, cx));
+                        let key = key.clone();
+                        grace.update(cx, |g, cx| press(g, key, cx));
+                    }),
+            )
+            .into_any_element()
+    }
+
     /// Row `i`: what `Row` of `Tree.tsx` drew, as a tree item named from its status, flaky chip and tags.
     fn row(
         &self,
@@ -599,7 +802,7 @@ impl Tree {
         } else {
             div().flex_none().w(px(ROW_HEIGHT)).h(px(ROW_HEIGHT)).into_any_element()
         };
-        let shown_mark = if paused { MarkStatus::Paused } else { mark(status) };
+        let shown_mark = mark_of(status, paused);
         let mark_tip = if paused { "Paused" } else { status_label(status) };
         let mark = tooltip(part("mark-tip", &key), Some(SharedString::from(mark_tip)))
             .side(Side::Right)
@@ -642,6 +845,19 @@ impl Tree {
                         .child(title),
                 )
             });
+        // one of its lines holds a breakpoint (step debugger R5.2)
+        let breakpoint = self.dotted.contains(&key).then(|| {
+            let key = key.clone();
+            div()
+                .id(part("breakpoint-mark", &key))
+                .debug_selector(move || format!("breakpoint-mark:{key}"))
+                .role(Role::Image)
+                .aria_label(HAS_BREAKPOINTS)
+                .flex_none()
+                .size(px(8.))
+                .rounded_full()
+                .bg(Theme::color(t.failed))
+        });
         let tags = node.tags.iter().map(|tag| crate::ui::tag_chip(tag.clone(), cx));
         let flaky_badge = flaky.clone().map(|words| {
             let badge = div()
@@ -676,30 +892,29 @@ impl Tree {
                 badge.into_any_element()
             }
         });
-        let run = matches.then(|| {
-            let run_key = key.clone();
-            let me = cx.entity();
-            let grace = self.grace.clone();
-            let tip = format!("Run {label} (Ctrl+Enter)");
-            tooltip(part("run-tip", &key), Some(SharedString::from(tip)))
-                .side(Side::Left)
-                .child(
-                    run_button(part("run", &key), &label)
-                        .child(crate::elements::glyph(Icon::Play, 14.).text_color(Theme::color(
-                            if run_is_green(selected, hovered, ring) {
-                                t.passed
-                            } else {
-                                t.muted
-                            },
-                        )))
-                        .off(busy(state))
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            me.update(cx, |tree, cx| tree.clicked(&run_key, window, cx));
-                            let key = run_key.clone();
-                            grace.update(cx, |g, cx| g.run(key, cx));
-                        }),
-                )
+        let actions = matches.then(|| {
+            let lit = lit(selected, hovered, ring);
+            let off = busy(state);
+            [
+                RowAction {
+                    verb: "Debug",
+                    keys: "Ctrl+Shift+Enter",
+                    icon: Icon::Bug,
+                    lit: t.running,
+                    press: Grace::debug,
+                },
+                RowAction {
+                    verb: "Run",
+                    keys: "Ctrl+Enter",
+                    icon: Icon::Play,
+                    lit: t.passed,
+                    press: Grace::run,
+                },
+            ]
+            .map(|a| {
+                let color = if lit { a.lit } else { t.muted };
+                self.action(a, &key, &label, color, off, cx.entity())
+            })
         });
 
         let me = cx.entity();
@@ -749,6 +964,13 @@ impl Tree {
                     }
                 }
             }))
+            .on_mouse_down(MouseButton::Right, {
+                let key = key.clone();
+                cx.listener(move |tree, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    tree.open_menu(&key, e.position, window, cx);
+                })
+            })
             .on_click(move |_, window, cx| {
                 me.update(cx, |tree, cx| {
                     tree.clicked(&click_key, window, cx);
@@ -763,9 +985,10 @@ impl Tree {
             .child(mark)
             .when_some(kind_icon, |d, k| d.child(icon(k, 14., Theme::color(t.muted))))
             .child(name)
+            .children(breakpoint)
             .children(tags)
             .children(flaky_badge)
-            .children(run);
+            .children(actions.into_iter().flatten());
         // A list lays its rows out alone, as wide as their content: the wrapper takes the list's width, so a long
         // label is cut, with its tooltip, rather than drawn past the window.
         div()
@@ -779,9 +1002,9 @@ impl Tree {
     }
 }
 
-/// A row's run button: out of the Tab order (the row's Ctrl+Enter runs it), the row's height, and the hand under
+/// A row's Debug or Run button: out of the Tab order (the row's keys do the same), the row's height, and the hand under
 /// the pointer as on every button (`Tree.tsx`); `Off::off` turns it to the not-allowed sign during a run.
-fn run_button(id: impl Into<gpui::ElementId>, label: &str) -> Button {
+fn row_button(id: impl Into<gpui::ElementId>, name: String) -> Button {
     Button::new(id)
         .ghost()
         .tab_stop(false)
@@ -789,7 +1012,7 @@ fn run_button(id: impl Into<gpui::ElementId>, label: &str) -> Button {
         .h(px(ROW_HEIGHT))
         .px_0()
         .cursor_pointer()
-        .accessibility_label(format!("Run {label}"))
+        .accessibility_label(name)
 }
 
 #[cfg(test)]

@@ -6,9 +6,62 @@ use atspi::proxy::component::ComponentProxy;
 use atspi::proxy::text::TextProxy;
 use atspi::proxy::value::ValueProxy;
 use atspi::{AccessibilityConnection, CoordType, Interface, ObjectRefOwned, State};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::mpsc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
 use futures_lite::future::block_on;
 
 use crate::{Driver, Key, Node, Rect, Result, Role, States};
+
+/// A whole read of Grace's window takes well under a second.
+const READ_LIMIT: Duration = Duration::from_secs(10);
+
+/// Ends at a time: a thread wakes it, since `futures-lite` brings no timer. Dropping it ends the thread at once.
+struct At {
+    at: Instant,
+    stop: Option<mpsc::Sender<()>>,
+}
+
+impl Future for At {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let left = self.at.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Poll::Ready(());
+        }
+        if self.stop.is_none() {
+            let (stop, stopped) = mpsc::channel();
+            let waker = cx.waker().clone();
+            std::thread::spawn(move || {
+                if stopped.recv_timeout(left) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    waker.wake();
+                }
+            });
+            self.stop = Some(stop);
+        }
+        Poll::Pending
+    }
+}
+
+/// `what`, or an error once `limit` has passed with no answer.
+fn cut<T>(limit: Duration, what: impl Future<Output = Result<T>>) -> Result<T> {
+    let late = async {
+        At {
+            at: Instant::now() + limit,
+            stop: None,
+        }
+        .await;
+        Err(format!(
+            "the accessibility bus did not answer a read of the tree in {} ms",
+            limit.as_millis()
+        ))
+    };
+    block_on(futures_lite::future::or(what, late))
+}
 
 pub struct AtspiDriver {
     conn: AccessibilityConnection,
@@ -125,7 +178,8 @@ impl AtspiDriver {
                 focusable: state.contains(State::Focusable),
                 focused: state.contains(State::Focused),
                 selected: state.contains(State::Selected),
-                checked: state.contains(State::Checked),
+                // AccessKit makes a toggled button a toggle button, whose on is pressed, not checked
+                checked: state.contains(State::Checked) || state.contains(State::Pressed),
                 expanded: state
                     .contains(State::Expandable)
                     .then(|| state.contains(State::Expanded)),
@@ -150,14 +204,37 @@ impl AtspiDriver {
             .map(str::to_owned)
             .ok_or_else(|| format!("process {} shows no X window", self.pid))
     }
+
+    /// The app's X window, in its own coordinates (a node's place is read in them): where a press can land.
+    fn window_size(&self) -> Result<Rect> {
+        let out = std::process::Command::new("xdotool")
+            .args(["getwindowgeometry", "--shell", &self.x_window()?])
+            .output()
+            .map_err(|e| format!("cannot run xdotool (apt install xdotool): {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let n = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('=')?.trim().parse::<i32>().ok())
+                .ok_or_else(|| format!("xdotool getwindowgeometry gave no {key}: {text:?}"))
+        };
+        Ok(Rect {
+            x: 0,
+            y: 0,
+            width: n("WIDTH")?,
+            height: n("HEIGHT")?,
+        })
+    }
 }
 
 impl Driver for AtspiDriver {
+    /// A bus call that gets no answer ends only when the bus gives up, some 300 s later (#411): a read is given
+    /// `READ_LIMIT`, then fails, and `App::wait_for` reads again. Only a read: a press that is made again could act twice.
     fn tree(&self) -> Result<Node> {
-        block_on(async {
+        let read = async {
             let window = self.window().await?;
             self.read(&window, vec![]).await
-        })
+        };
+        cut(READ_LIMIT, read)
     }
 
     fn press(&self, node: &Node) -> Result<()> {
@@ -168,6 +245,22 @@ impl Driver for AtspiDriver {
                 at = p.get_child_at_index(i as i32).await.map_err(err)?;
             }
             let p = self.proxy(&at).await?;
+            // the tree may have changed since the read, and the path then leads to another element
+            node.check_found(&role(p.get_role().await.map_err(err)?), &p.name().await.map_err(err)?)?;
+            if p.get_interfaces().await.map_err(err)?.contains(Interface::Component) {
+                let (x, y, width, height) = ComponentProxy::builder(self.conn.connection())
+                    .destination(p.inner().destination().to_owned())
+                    .map_err(err)?
+                    .path(p.inner().path().to_owned())
+                    .map_err(err)?
+                    .build()
+                    .await
+                    .map_err(err)?
+                    .get_extents(CoordType::Window)
+                    .await
+                    .map_err(err)?;
+                node.check_in_window(Rect { x, y, width, height }, self.window_size()?)?;
+            }
             let action = ActionProxy::builder(self.conn.connection())
                 .destination(p.inner().destination().to_owned())
                 .map_err(err)?
@@ -223,6 +316,9 @@ impl Driver for AtspiDriver {
                 Key::ShiftF8 => return fake_key(XK_F8, true),
                 Key::AltLeft => "alt+Left",
                 Key::AltRight => "alt+Right",
+                // as F8: xdotool may pick it at a level that needs Alt
+                Key::F10 => return fake_key(XK_F10, false),
+                Key::ShiftF10 => return fake_key(XK_F10, true),
             },
         ])
     }
@@ -232,6 +328,13 @@ impl Driver for AtspiDriver {
         let window = self.x_window()?;
         xdotool(&["windowfocus", "--sync", &window])?;
         xdotool(&["click", "1"])
+    }
+
+    fn right_click(&self, node: &Node) -> Result<()> {
+        self.hover(node)?;
+        let window = self.x_window()?;
+        xdotool(&["windowfocus", "--sync", &window])?;
+        xdotool(&["click", "3"])
     }
 
     fn type_text(&self, text: &str) -> Result<()> {
@@ -272,6 +375,7 @@ fn ask_to_close(window: u32) -> Result<()> {
 }
 
 const XK_F8: u32 = 0xffc5;
+const XK_F10: u32 = 0xffc7;
 const XK_SHIFT_L: u32 = 0xffe1;
 
 /// Presses the key whose first level is `keysym`, with Shift when `shift`, through XTest: no other modifier, which
@@ -363,5 +467,27 @@ fn role(role: atspi::Role) -> Role {
         A::ToolTip => Role::Tooltip,
         A::Landmark => Role::Landmark,
         other => Role::Other(format!("{other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_with_no_answer_is_cut_at_its_limit() {
+        let start = Instant::now();
+        let never = futures_lite::future::pending::<Result<()>>();
+        assert!(
+            cut(Duration::from_millis(100), never)
+                .unwrap_err()
+                .contains("did not answer")
+        );
+        assert!(start.elapsed() >= Duration::from_millis(100) && start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_read_that_answers_is_not_cut() {
+        assert_eq!(cut(Duration::from_secs(10), async { Ok(1) }), Ok(1));
     }
 }

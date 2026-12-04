@@ -1,3 +1,9 @@
+---
+status: built
+issue: 281
+summary: "GPUI phase 2: the main screen in GPUI (window, home, toolbar, tree, filter bar, details, console), within the bench limits it shares with Electron"
+---
+
 # Plan: GPUI migration, phase P2 main screen
 
 Date 2026-11-09. Issue [#281](https://github.com/hpagniez/grace/issues/281), under [#278](https://github.com/hpagniez/grace/issues/278). Spec: the [migration guide](../specs/2026-11-08-gpui-migration.md) (Architecture, R1 to R8, feature map P2), [ADR 0031](../decisions/0031-move-grace-to-rust-and-gpui.md). Checklist: [parity](../specs/2026-11-08-gpui-migration-parity.md), the P2 rows: 241 spec scenarios, the P2 e2e files and the renderer tests of P2's views.
@@ -133,7 +139,7 @@ P1's rules hold ([P1 plan](2026-11-09-gpui-p1-core.md#porting-rules)): same fixt
 | `elements`, buttons | A button's label and icon are Grace's own content inside GPUI Kit's `Button` (`elements::button`, `icon_text_button`, `icon_button`), at `buttons.ts`'s sizes: 13 px text and a 16 px icon on a 28 px button, 12 px and 14 px on a 24 px one, 6 px apart; the status bar's Settings 12 px text and a 14 px icon, 6 px each side. Kit's `label` and `icon` are not used on Grace's buttons | GPUI Kit's `Button` sets its content's text size from its own `Size`, 14 px for Small and Medium, and its icon's size too (16, 14 or 12 px), over the sizes Grace gives. The owner's side-by-side look found the chips, Settings and the icons bigger (#321) | `elements::tests::a_buttons_text_and_icon_are_at_its_sizes`, `…no_button_icon_goes_through_gpui_kits_icon`, `filter_bar::tests::the_chips_and_the_checkbox_are_as_wide_as_their_text_at_electron_graces_sizes` |
 | `elements`, checkboxes | A checkbox is Grace's own drawing on gpui-base's unstyled `Checkbox` (`elements::checkbox`), as a browser draws `<input type="checkbox" class="accent-accent">`: a 13 px box with 2 px corners on the middle of its label, 6 px from it (4 px in Run properties and the import, `gap-1`), a 1 px edge in the control colour on the surface, and once checked filled with the accent colour with a check mark in the colour on it; the keyboard's ring goes round the box. One turned off draws its box at half strength and keeps its label's colour, as Electron Grace's labels do | GPUI Kit's `Checkbox` fills a checked box in the primary colour, green in both themes where the accent is near black in the light one (#321), and comes in 12, 14 or 16 px. gpui-base's checkbox is the one Kit's own is built on: it brings the role, the checked state, the focus and the click, and leaves the look to the app, as for the radios, so nothing in the stack is patched | `elements::tests::a_checkbox_is_the_browsers_box_with_its_mark_only_when_checked`, `filter_bar::tests::the_chips_and_the_checkbox_are_as_wide_as_their_text_at_electron_graces_sizes`; the screenshots of the PR |
 | `elements`, radios | A radio button is Grace's own drawing on gpui-base's unstyled `Radio` and `RadioGroup` (`elements::radio`), as a browser draws `<input type="radio" class="accent-accent">`: a 13 px circle 8 px from its text with a 1 px edge in the control colour, and once checked the edge and a 7 px dot in the accent colour; the keyboard's ring goes round the circle | GPUI Kit's `Radio` fills a checked circle in the primary colour, green in both themes where the accent is near black in the light one, and puts a check mark in it (#321). gpui-base's radio is the one Kit's own is built on: it brings the role, the checked state, the focus and the click, and leaves the look to the app, so nothing in the stack is patched | `settings::tests::appearance_r8::the_checked_radio_is_a_ring_with_a_dot_as_in_a_browser`; `grace-e2e/tests/appearance.rs` |
-| `app`, cursors | No busy cursor during a run or a discovery: the pointer stays the one the control under it asks for, and the progress bar, the status bar's busy line and the running marks show the run. UP-14, `E-cursor-02` and `E-cursor-03` are n/a | GPUI has no busy cursor (its `CursorStyle` has no arrow with a spinner), so keeping Electron Grace's `progress` cursor means adding one to the Windows patch, to carry and rebase at every GPUI upgrade, against the owner's rule to customise the stack as little as possible. The run already shows itself in three places. The owner's call on the decision card of 2026-11-10; the recommended option, taken on 2026-11-11 while the card stays open | the parity rows' n/a; `E-cursor-01` keeps every other cursor |
+| `app`, cursors | No busy cursor during a run or a discovery: the pointer stays the one the control under it asks for, and the progress bar, the status bar's busy line and the running marks show the run. UP-14, `E-cursor-02` and `E-cursor-03` are n/a | GPUI has no busy cursor (its `CursorStyle` has no arrow with a spinner), so keeping Electron Grace's `progress` cursor means adding one to the Windows patch, to carry and rebase at every GPUI upgrade, against the owner's rule to customise the stack as little as possible. The run already shows itself in three places. The recommended option of the decision card of 2026-11-10, accepted by the owner on 2026-11-12 | the parity rows' n/a; `E-cursor-01` keeps every other cursor |
 | `progress` | The fill's rounded ends are its segments' own: the first one rounds its left end, a full bar's last one its right end, and a full bar leaves out its empty segments and their gaps so that the last one ends with the track | GPUI clips a child to its parent's box, not to its rounded corners, so the fill's ends came out square during a run (#321); the browser's `overflow-hidden` clipped Electron Grace's to the track's | `progress::tests::the_bar_r14_1::a_full_bar_fills_the_track_from_end_to_end`; the screenshots of the PR |
 | `console` | The console's ground rounds its own bottom corners, just inside the sheet's edge | The same clipping: the console's dark ground was drawn square over the sheet's rounded corners (#321); `overflow-clip` rounded it in Electron Grace | the screenshots of the PR |
 
@@ -273,7 +279,7 @@ The tree is GPUI's `uniform_list`, so the list's tests are the tree's. "later" n
 | 20. falls back to the selected row when an unfocused active row leaves | ported | `grace::tree::tests::an_active_row_that_leaves_falls_back_to_the_selected_one` |
 | 21. falls back to the nearest row above when an unfocused active row leaves with the selected one | ported | `grace::tree::tests::closing_the_feature_of_the_focus_row_hands_the_focus_to_the_nearest_row_above` (the other `Tree::build` branch: selected not kept) and the `survivor` tests above. |
 | 22. draws rows after the list shrinks below the scroll position | ported | `grace::tree::tests::rows_show_after_the_list_shrinks_below_the_scroll` |
-| 23. reveals a row by key | later | P3: `reveal(key)` is the HTTP tab's (`HttpCalls.tsx`, VL-13, VL-19, VL-25); the tree reveals its selected row (VL-20, row 24). The scroll rule itself is `grace_core::rows::tests::scroll_to_show`. |
+| 23. reveals a row by key | ported | The HTTP tab, phase P3: `grace::http::tests::scrolls_to_the_selected_call_when_the_chips_change` (a chip the person presses brings the selected call into view with the least scroll), `shows_the_selected_call_after_the_chips_take_rows_away_above_the_view`; a call the chips hide is not revealed (`toggle_group` drops it). The tree reveals its selected row (VL-20, row 24). The scroll rule itself is `grace_core::rows::tests::scroll_to_show`. |
 | 24. reveals the selected row after keeping the rows in view still, when revealSelectedOn changes | ported | `grace::tree::tests::only_a_new_filter_scrolls_to_the_selected_row`; `grace-e2e/tests/tags.rs::a_filter_change_scrolls_to_the_selected_row`; `grace_core::rows::tests::anchored_scroll_top` |
 | 25. moves to a row by key from the handle, as an arrow key does | ported | `grace-e2e/tests/tree.rs::the_keys_move_through_the_rows` (Right goes to the first child, Left to the parent, each focused and selected, through `Tree::move_to_key`). The handle is the Solid API. |
 | 26. tells a row when it has keyboard focus | ported | `grace::tree::tests::a_click_makes_the_row_focused` (the ring only after a key); `grace::tree::tests::the_focus_ring_starts_at_the_rows_indent`. |
@@ -386,7 +392,7 @@ Phase: the feature map puts "Flaky marks and proof" (`FlakyProof.tsx`, FL-*, `fl
 | Vitest test | Class | Rust test or reason |
 |---|---|---|
 | 83. a Debug button before Run, disabled during a run | later | P4: the debugger; Redesigns "phases". |
-| 84. marks the feature and the scenario holding a breakpoint | later | P4: the debugger (breakpoints); Redesigns "phases". |
+| 84. marks the feature and the scenario holding a breakpoint | ported | Since P4 slice 8: `grace::tree::tests::marks_the_feature_and_the_scenario_holding_a_breakpoint`; the lines of each: `grace_core::rows::tests::breakpoint_keys::marks_the_feature_and_the_test_whose_lines_hold_a_breakpoint`; the dot's name: `grace-e2e/tests/details.rs::a_breakpoint_set_before_a_run_shows_on_its_step_and_in_the_tree` |
 | 85. shows the pause mark on the paused test and selects it | later | P4: the debugger. The selection half is core's `grace_core::state::tests::the_step_debugger::the_first_pause_shows_the_variables_tab_and_selects_the_paused_test_later_ones_keep_the_tab`; `tree.rs` already draws the Paused mark. |
 
 ##### tree: open in VS Code (open-in-editor-from-tree R1, R2)
@@ -395,12 +401,12 @@ All six: LATER, P3. The feature map lists "Open in VS Code, from details and the
 
 | Vitest test | Class | Rust test or reason |
 |---|---|---|
-| 86. asks for the menu at the pointer, for a test at its line, and keeps the selection | later | P3 (OT-*). |
-| 87. asks from a row's run button and from the focused row itself, as the menu key does | later | P3 (OT-*). |
-| 88. opens a feature at line 1, and asks nothing for a folder or the list's padding | later | P3 (OT-*). |
-| 89. opens a failed test at its failed step during a run, even in a called feature | later | P3 (OT-*). |
-| 90. asks from an open tooltip over a row | later | P3 (OT-*). |
-| 91. opens a failed test without a place at its own line | later | P3 (OT-*). |
+| 86. asks for the menu at the pointer, for a test at its line, and keeps the selection | ported | `grace::tree::tests::open_in_vs_code::a_right_click_shows_the_menu_at_the_pointer_for_a_test_at_its_line_and_keeps_the_selection` |
+| 87. asks from a row's run button and from the focused row itself, as the menu key does | ported | `grace::tree::tests::open_in_vs_code::a_right_click_on_a_rows_run_button_and_the_menu_key_on_the_focus_row_show_it_too` (the menu key and Shift+F10) |
+| 88. opens a feature at line 1, and asks nothing for a folder or the list's padding | ported | `grace::tree::tests::open_in_vs_code::a_feature_opens_at_its_top_and_a_folder_and_the_lists_padding_show_no_menu` |
+| 89. opens a failed test at its failed step during a run, even in a called feature | ported | `grace::tree::tests::open_in_vs_code::a_failed_test_opens_at_its_failed_step_even_in_a_called_feature` |
+| 90. asks from an open tooltip over a row | ported | `grace::tree::tests::open_in_vs_code::a_right_click_on_an_open_tooltip_over_a_row_reaches_the_row` (a tooltip takes no pointer event of its own, so the click reaches the row) |
+| 91. opens a failed test without a place at its own line | ported | `grace::tree::tests::open_in_vs_code::a_failed_test_without_a_place_opens_at_its_own_line` |
 
 ##### tree: reveal a test from Details (#229 R4.3)
 
@@ -460,14 +466,14 @@ All six: LATER, P3. The feature map lists "Open in VS Code, from details and the
 | 5 tag filter: filter event replaces the filter | ported | `...::tag_filter::filter_event_replaces_the_filter` |
 | 6 tag filter: opening another project resets the filter | ported | `...::tag_filter::opening_another_project_resets_the_filter` ("own copy, never the shared constant" is by value in Rust) |
 | 7 http calls: selectCall, select and showPanel | ported | `...::create_app_store::http_calls::select_call_select_and_show_panel` |
-| 8 http calls: toggleGroup drops a call it hides | P3 | `AppState` has `http_groups` but no `toggle_group` yet; it ports with the HTTP tab (plan, PR 1 item 1) |
+| 8 http calls: toggleGroup drops a call it hides | ported | `grace_core::state::tests::create_app_store::http_calls::toggle_group_drops_a_call_it_hides` (phase P3) |
 
 #### `Toolbar.test.tsx` (36)
 
 | Vitest test | Class | Rust test or reason |
 |---|---|---|
 | 1 is one 44 px row on the ground | ported | `grace::toolbar::tests::order_and_shape_r13_1::is_one_44_px_row_on_the_ground`. By eye: ground fill |
-| 2 puts the controls in the order of the spec, Run all last | ported | `grace::toolbar::tests::order_and_shape_r13_1::puts_the_controls_in_the_order_of_the_spec_run_all_last`, `...::properties::sits_after_the_boxes_and_before_refresh`; with Env and Threads: `grace::window::tests::the_toolbar_keeps_its_items_in_order_and_its_boxes_at_the_controls_height`. Watch with P4 |
+| 2 puts the controls in the order of the spec, Run all last | ported | `grace::toolbar::tests::order_and_shape_r13_1::puts_the_controls_in_the_order_of_the_spec_run_all_last`, `...::properties::sits_after_the_boxes_and_before_refresh`; with Env and Threads: `grace::window::tests::the_toolbar_keeps_its_items_in_order_and_its_boxes_at_the_controls_height`; Watch's place since P4 slice 7: the first of these |
 | 3 separates Properties from Refresh and Open from Report with 1 px dividers | ported | `...::separates_the_project_from_refresh_and_open_from_report_with_1_px_dividers` (1 px, 20 px high, between) |
 | 4 every button keeps its label, 28 px tall or a 28 px icon | ported | `...::every_button_is_28_px_tall_and_the_icon_buttons_square`; labels as names: `grace-e2e/tests/open.rs::a_narrow_window_keeps_every_toolbar_button_on_screen_with_its_name` (the `TOOLBAR` list) |
 | 5 never wraps a button's label | n/a | CSS class `whitespace-nowrap`; a wrapped label would break the 28 px height asserted in `...::every_button_is_28_px_tall_...` and the widths in `a_narrow_window::*` |
@@ -498,10 +504,10 @@ All six: LATER, P3. The feature map lists "Open in VS Code, from details and the
 | 30 Env and Threads use the shared input style | ported | `grace::window::tests::the_toolbar_keeps_its_items_in_order_and_its_boxes_at_the_controls_height` (both boxes 28 px, fixed here). By eye: border, fill, radius |
 | 31 a normal run keeps Run all; a debug run shows Pause | P4 | Step debugger (Redesigns, `toolbar`) |
 | 32 paused: Continue, Step over, Step into; F5, F10, F11 | P4 | Step debugger |
-| 33 Watch: icon button named Watch, off until main says on | P4 | Watch (Redesigns, `toolbar`) |
-| 34 Watch asks main for the other state | P4 | Watch |
-| 35 Watch says what it does in its tooltip | P4 | Watch |
-| 36 Watch stays enabled during a run, off during an open | P4 | Watch |
+| 33 Watch: icon button named Watch, off until main says on | ported | `grace::toolbar::tests::the_watch_toggle_watch_mode_r1::is_an_icon_button_off_until_the_runner_says_on_with_its_own_icon_when_on`; its name and pressed state: `grace-e2e/tests/watch.rs`. By eye: the selected fill (`screens_watch`) |
+| 34 Watch asks main for the other state | ported | `grace::toolbar::tests::the_watch_toggle_watch_mode_r1::asks_the_runner_for_the_other_state_on_a_click` |
+| 35 Watch says what it does in its tooltip | ported | `grace::toolbar::tests::the_watch_toggle_watch_mode_r1::says_what_it_does_in_its_tooltip` |
+| 36 Watch stays enabled during a run, off during an open | ported | `grace::toolbar::tests::the_watch_toggle_watch_mode_r1::stays_on_during_a_run_and_is_off_during_an_open_and_with_no_project` |
 
 #### `StatusBar.test.tsx` (18)
 
@@ -591,23 +597,23 @@ All six: LATER, P3. The feature map lists "Open in VS Code, from details and the
 | 11 the location whole in a tooltip only when cut | ported | `grace::details::tests::long_text::shows_the_location_whole_only_when_it_is_cut` |
 | 12 a step whole in a tooltip only when cut | ported | `grace::details::tests::long_text::shows_a_step_whole_in_a_tooltip_only_when_it_is_cut` ("Given ...") |
 | 13 no raw palette class, no `dark:`, no title | ported | `grace::theme::tests::colours_come_only_from_the_theme` (scans `details.rs` too); `dark:` and `title=` have no GPUI twin |
-| 14 lists the steps from the file before a run | P4 | Redesigns, `details` (E-details-01's first half waits for the file's steps) |
-| 15 toggles a breakpoint on a step | P4 | Breakpoints |
+| 14 lists the steps from the file before a run | ported | `grace::details::tests::breakpoints::lists_the_steps_from_the_file_before_a_run_with_no_status_or_time`; in the app: `grace-e2e/tests/details.rs::failure_details` |
+| 15 toggles a breakpoint on a step | ported | `grace::details::tests::breakpoints::toggles_a_breakpoint_on_a_step_and_shows_the_runners_set`; the names: `grace-e2e/tests/details.rs::a_breakpoint_set_before_a_run_shows_on_its_step_and_in_the_tree`. By eye: the dot's fill and outline (`screens_breakpoints`) |
 | 16 marks the step the run is paused before | P4 | Debugger |
-| 17 the run's steps replace the file's, same toggles | P4 | Breakpoint toggles |
-| 18 opens the test at its line, during a run too | P3 | Open in VS Code |
-| 19 no button for a row with no line | P3 | |
-| 20 the place on the error's first line is a link | P3 | |
-| 21 takes a lowercase drive and `/` separators | P3 | |
-| 22a error without a place as text: "Config evaluation failed..." | P3 | `it.each` case 1 |
-| 22b error without a place as text: "boom at x.feature:7" | P3 | `it.each` case 2 (the error as plain text is `a_test::puts_a_failed_tests_error_in_a_box_...`) |
+| 17 the run's steps replace the file's, same toggles | ported | `grace::details::tests::breakpoints::the_runs_steps_replace_the_files_with_the_same_toggles` |
+| 18 opens the test at its line, during a run too | ported | `grace::details::tests::open_in_vs_code::opens_the_test_at_its_line_during_a_run_too` |
+| 19 no button for a row with no line | ported | `grace::details::tests::open_in_vs_code::shows_no_button_for_a_row_with_no_line` |
+| 20 the place on the error's first line is a link | ported | `grace::details::tests::open_in_vs_code::makes_the_place_karate_names_on_the_errors_first_line_a_link`; bug #220: `grace::details::tests::open_in_vs_code::a_long_place_that_wraps_starts_at_the_left` |
+| 21 takes a lowercase drive and `/` separators | ported | `grace::details::tests::open_in_vs_code::takes_a_lowercase_drive_and_slash_separators` |
+| 22a error without a place as text: "Config evaluation failed..." | ported | `grace::details::tests::open_in_vs_code::shows_an_error_without_a_place_as_text_a_config_failure` |
+| 22b error without a place as text: "boom at x.feature:7" | ported | `grace::details::tests::open_in_vs_code::shows_an_error_without_a_place_as_text_a_place_inside_a_sentence` (the error as plain text is `a_test::puts_a_failed_tests_error_in_a_box_...`) |
 | 23 says where the test sits in its group (#229 R4) | P3 | Failure groups and stepping |
 | 24 Next selects the next test, keeps the focus | P3 | |
 | 25 announces where the selected test sits | P3 | |
 | 26 Previous wraps round | P3 | |
 | 27 a lone failure has no stepping | P3 | |
 | 28 no stepping while a run goes on | P3 | |
-| 29 no breakpoint dot on a step below line 1 (#229 R1.4) | P4 | Breakpoints |
+| 29 no breakpoint dot on a step below line 1 (#229 R1.4) | ported | `grace::details::tests::breakpoints::has_no_toggle_on_a_step_below_line_1` |
 | 30 lists the folder's groups, largest first (#229 R5) | P3 | |
 | 31 Go to first selects the group's first test | P3 | |
 | 32 Go to first moves the focus to the test's heading | P3 | |

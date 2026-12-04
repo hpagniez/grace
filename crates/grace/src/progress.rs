@@ -170,6 +170,15 @@ fn now_ms() -> f64 {
 pub const SLIDE: Duration = Duration::from_millis(1400);
 pub const SLIDE_STEPS: u32 = 28;
 
+/// Where the stripe is at `phase` of its slide, as its left edge and its width in fractions of the track: `slide`
+/// takes it from one stripe's width before the track to 340 % of it along. Only its part on the track is drawn:
+/// GPUI clips to the track's box, not to its rounded ends, so a stripe past an end would be cut square there (#379).
+pub fn stripe_span(phase: f32) -> (f32, f32) {
+    let left = -0.3 + ease_in_out(phase) * 1.32;
+    let (from, to) = (left.clamp(0., 1.), (left + 0.3).clamp(0., 1.));
+    (from, to - from)
+}
+
 /// The bar's springs.
 const SPRING: SpringConfig = SpringConfig::new(170., 26., 1.);
 /// How near its end a segment rests, in percent of the track.
@@ -299,7 +308,8 @@ impl Render for Progress {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.grace.read(cx).state.clone();
         let t = Theme::global(cx).tokens;
-        let still = cx.reduce_motion();
+        // paused, nothing asks for another frame (step debugger R7.2): the bar shows its ends at once
+        let still = cx.reduce_motion() || state.paused.is_some();
         let waiting = waiting(&state);
         let idle = idle(&state);
         let run = &state.run;
@@ -350,7 +360,7 @@ impl Render for Progress {
             bar = bar.child(segment.w(relative(w.clamp(0., 100.) / 100.)));
         }
         if moving {
-            bar = bar.child(crate::spin::next_step());
+            bar = bar.child(crate::spin::next_step(cx));
         }
         if waiting {
             let stripe = div()
@@ -358,17 +368,15 @@ impl Render for Progress {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .w(relative(0.3))
                 .rounded_full()
                 .bg(Theme::color(t.running));
             bar = if still {
-                bar.child(stripe.left_0())
+                bar.child(stripe.left_0().w(relative(0.3)))
             } else {
-                // `slide`: from one stripe's width before the track to 340 % of it along, in 1.4 s, a step of the
-                // marks' clock at a time (#320)
-                let (delta, ask) = crate::spin::stepped(SLIDE_STEPS, SLIDE);
-                bar.child(stripe.left(relative(-0.3 + ease_in_out(delta) * 1.32)))
-                    .child(ask)
+                // `slide`, in 1.4 s, a step of the marks' clock at a time (#320)
+                let (phase, ask) = crate::spin::stepped(SLIDE_STEPS, SLIDE, cx);
+                let (left, width) = stripe_span(phase);
+                bar.child(stripe.left(relative(left)).w(relative(width))).child(ask)
             };
         }
 
@@ -429,7 +437,7 @@ impl Render for Progress {
         let outcome = outcome(&state).map(|o| {
             let mark = icon(o.icon, 16., Theme::color(o.tone.token(cx)));
             let mark = if o.turning && !still {
-                crate::spin::turning(mark).into_any_element()
+                crate::spin::turning(mark, cx).into_any_element()
             } else {
                 mark.into_any_element()
             };

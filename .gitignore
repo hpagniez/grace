@@ -5,7 +5,9 @@ vendor/
 test-results/
 playwright-report/
 .superpowers/
+.obsidian/
 .impeccable/
 bench-out/
+bench-out-watch/
 target/
 patches/vendor/

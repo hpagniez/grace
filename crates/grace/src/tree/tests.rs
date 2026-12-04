@@ -695,8 +695,8 @@ fn a_folder_and_a_feature_have_their_icon_and_a_test_none() {
 /// `Tree.test.tsx` "shows the run button muted, green when its row is hovered, focused or selected".
 #[gpui::test]
 fn the_run_button_is_green_on_a_hovered_focused_or_selected_row(cx: &mut TestAppContext) {
-    assert!(!run_is_green(false, false, false));
-    assert!(run_is_green(true, false, false) && run_is_green(false, true, false) && run_is_green(false, false, true));
+    assert!(!lit(false, false, false));
+    assert!(lit(true, false, false) && lit(false, true, false) && lit(false, false, true));
     let (_h, mut cx, tree) = setup(cx, state("/p", &["a", "b"]));
     let hovered = |tree: &Entity<Tree>, cx: &mut VisualTestContext| cx.update(|_, cx| tree.read(cx).hovered.clone());
     cx.simulate_mouse_move(at_row(1, 2, 150.), None, gpui::Modifiers::none());
@@ -799,15 +799,332 @@ fn a_rows_run_button_shows_the_hand() {
     use gpui::{CursorStyle, Styled as _};
     let cursor = |mut b: Button| b.style().mouse_cursor;
     assert_eq!(
-        cursor(run_button("run", "basic.feature")),
+        cursor(row_button("run", "Run basic.feature".into())),
         Some(CursorStyle::PointingHand)
     );
     assert_eq!(
-        cursor(run_button("run", "basic.feature").off(false)),
+        cursor(row_button("run", "Run basic.feature".into()).off(false)),
         Some(CursorStyle::PointingHand)
     );
     assert_eq!(
-        cursor(run_button("run", "basic.feature").off(true)),
+        cursor(row_button("run", "Run basic.feature".into()).off(true)),
         Some(CursorStyle::OperationNotAllowed)
     );
 }
+
+/// `Tree.test.tsx`'s "tree: open in VS Code" tests 86 to 91 (open-in-editor-from-tree R1, R2; OT-01 to OT-04). The
+/// fake runner answers every file as one of the open project, so the link the seam got shows what Grace asked for.
+mod open_in_vs_code {
+    use super::*;
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    const FEATURE: &str = "f:tests/a.feature";
+    const SCENARIO: &str = "s:tests/a.feature#0";
+    const FOLDER: &str = "d:tests";
+    const MENU: &str = "row-menu";
+
+    /// One feature, its scenario at line 14, the feature open.
+    fn opened(
+        cx: &mut TestAppContext,
+        change: impl FnOnce(&mut AppState),
+    ) -> (Harness, VisualTestContext, Entity<Tree>) {
+        let mut s = state("/p", &["a"]);
+        fn set_line(n: &mut TestNode, key: &str) {
+            if n.key == key {
+                n.line = Some(14);
+            }
+            n.children.iter_mut().for_each(|c| set_line(c, key));
+        }
+        set_line(s.tree.as_mut().unwrap(), SCENARIO);
+        change(&mut s);
+        let (h, mut cx, tree) = setup(cx, s);
+        toggle(&tree, FEATURE, &mut cx);
+        (h, cx, tree)
+    }
+
+    fn row(cx: &mut VisualTestContext, key: &str) -> gpui::Bounds<gpui::Pixels> {
+        cx.debug_bounds(format!("tree-row:{key}").leak())
+            .unwrap_or_else(|| panic!("row {key}"))
+    }
+
+    fn right_click(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn menu(cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
+        cx.debug_bounds(MENU)
+    }
+
+    /// Chooses the menu's one item.
+    fn choose(cx: &mut VisualTestContext) {
+        let m = menu(cx).expect("the menu shows");
+        cx.simulate_click(m.origin + point(px(30.), px(16.)), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn failing(error: &str) -> impl FnOnce(&mut AppState) + '_ {
+        move |s| {
+            s.statuses.insert(SCENARIO.into(), Status::Failed);
+            s.results.insert(
+                SCENARIO.into(),
+                grace_core::state::TestResult {
+                    duration_millis: None,
+                    error: Some(error.into()),
+                    reason_at: None,
+                },
+            );
+        }
+    }
+
+    // 86 asks for the menu at the pointer, for a test at its line, and keeps the selection
+    #[gpui::test]
+    fn a_right_click_shows_the_menu_at_the_pointer_for_a_test_at_its_line_and_keeps_the_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let (h, mut cx, _tree) = opened(cx, |s| s.selected = Some(FEATURE.into()));
+        let r = row(&mut cx, SCENARIO);
+        let at = point(r.left() + px(90.), r.center().y);
+        right_click(&mut cx, at);
+        let m = menu(&mut cx).expect("the menu shows");
+        assert!(
+            (m.left() - at.x).abs() < px(1.) && (m.top() - at.y).abs() < px(1.),
+            "{m:?} at {at:?}"
+        );
+        assert_eq!(selected(&h, &mut cx).as_deref(), Some(FEATURE));
+        assert!(h.seams.urls().is_empty(), "opening the menu opens nothing");
+        choose(&mut cx);
+        assert_eq!(h.seams.urls(), ["vscode://file/tests/a.feature:14"]);
+        assert!(menu(&mut cx).is_none(), "choosing closes it");
+        assert_eq!(selected(&h, &mut cx).as_deref(), Some(FEATURE));
+    }
+
+    // 87 asks from a row's run button and from the focused row itself, as the menu key does
+    #[gpui::test]
+    fn a_right_click_on_a_rows_run_button_and_the_menu_key_on_the_focus_row_show_it_too(cx: &mut TestAppContext) {
+        let (h, mut cx, tree) = opened(cx, |_| {});
+        let r = row(&mut cx, SCENARIO);
+        right_click(&mut cx, point(r.right() - px(16.), r.center().y));
+        assert!(menu(&mut cx).is_some(), "on the run button");
+        cx.simulate_keystrokes("escape");
+        assert!(menu(&mut cx).is_none(), "Escape closes it");
+        assert!(h.seams.urls().is_empty());
+        assert!(
+            cx.update(|window, cx| tree.read(cx).focus.is_focused(window)),
+            "the tree has the focus back"
+        );
+
+        // the focus row, from the keyboard
+        cx.simulate_click(point(r.left() + px(90.), r.center().y), Modifiers::none());
+        for keys in ["menu", "shift-f10"] {
+            cx.simulate_keystrokes(keys);
+            let m = menu(&mut cx).unwrap_or_else(|| panic!("{keys} shows the menu"));
+            assert!(
+                m.top() >= r.bottom() - px(1.) && m.top() <= r.bottom() + px(ROW_HEIGHT),
+                "under its row: {m:?}"
+            );
+            choose(&mut cx);
+        }
+        assert_eq!(h.seams.urls(), ["vscode://file/tests/a.feature:14"; 2]);
+    }
+
+    // 88 opens a feature at line 1, and asks nothing for a folder or the list's padding
+    #[gpui::test]
+    fn a_feature_opens_at_its_top_and_a_folder_and_the_lists_padding_show_no_menu(cx: &mut TestAppContext) {
+        let (h, mut cx, _tree) = opened(cx, |_| {});
+        let f = row(&mut cx, FEATURE);
+        right_click(&mut cx, point(f.left() + px(90.), f.center().y));
+        choose(&mut cx);
+        assert_eq!(h.seams.urls(), ["vscode://file/tests/a.feature:1"]);
+        let d = row(&mut cx, FOLDER);
+        right_click(&mut cx, point(d.left() + px(90.), d.center().y));
+        assert!(menu(&mut cx).is_none(), "a folder");
+        right_click(&mut cx, point(d.left() + px(90.), d.top() - px(PAD / 2.)));
+        assert!(menu(&mut cx).is_none(), "the padding");
+    }
+
+    // 89 opens a failed test at its failed step during a run, even in a called feature
+    #[gpui::test]
+    fn a_failed_test_opens_at_its_failed_step_even_in_a_called_feature(cx: &mut TestAppContext) {
+        let error = "C:\\p\\tests\\common.feature:20\nmatch failed";
+        let (h, mut cx, _tree) = opened(cx, failing(error));
+        h.update(&mut cx, |s| s.run.active = true);
+        let r = row(&mut cx, SCENARIO);
+        right_click(&mut cx, point(r.left() + px(90.), r.center().y));
+        choose(&mut cx);
+        assert_eq!(h.seams.urls(), ["vscode://file/C:/p/tests/common.feature:20"]);
+    }
+
+    // 90 asks from an open tooltip over a row
+    #[gpui::test]
+    fn a_right_click_on_an_open_tooltip_over_a_row_reaches_the_row(cx: &mut TestAppContext) {
+        let (h, mut cx, _tree) = opened(cx, |_| {});
+        let r = row(&mut cx, SCENARIO);
+        let run = point(r.right() - px(ROW_HEIGHT / 2.), r.center().y);
+        cx.simulate_mouse_move(point(px(5.), px(700.)), None, Modifiers::none());
+        cx.simulate_mouse_move(run, None, Modifiers::none());
+        cx.executor().advance_clock(crate::tooltip::DELAY);
+        cx.run_until_parked();
+        let tip = h.tip_bounds(&mut cx).expect("the run button's tooltip is open");
+        right_click(&mut cx, tip.center());
+        assert!(menu(&mut cx).is_some(), "the row's menu opens");
+        choose(&mut cx);
+        assert_eq!(h.seams.urls(), ["vscode://file/tests/a.feature:14"]);
+    }
+
+    #[gpui::test]
+    fn the_menu_key_on_a_folder_shows_no_menu_and_a_new_tree_closes_a_menu(cx: &mut TestAppContext) {
+        let (h, mut cx, _tree) = opened(cx, |_| {});
+        let d = row(&mut cx, FOLDER);
+        cx.simulate_click(point(d.left() + px(90.), d.center().y), Modifiers::none());
+        cx.simulate_keystrokes("menu");
+        assert!(menu(&mut cx).is_none(), "a folder has no menu");
+        let r = row(&mut cx, SCENARIO);
+        right_click(&mut cx, point(r.left() + px(90.), r.center().y));
+        assert!(menu(&mut cx).is_some());
+        h.update(&mut cx, |s| s.trees += 1);
+        assert!(menu(&mut cx).is_none(), "the menu of the old tree is gone");
+    }
+
+    #[gpui::test]
+    fn closing_the_menu_leaves_the_focus_where_a_click_out_of_it_put_it(cx: &mut TestAppContext) {
+        let (_h, mut cx, tree) = opened(cx, |_| {});
+        let r = row(&mut cx, SCENARIO);
+        right_click(&mut cx, point(r.left() + px(90.), r.center().y));
+        let view = cx.update(|_, cx| tree.read(cx).menu.as_ref().unwrap().view.clone());
+        let other = cx.update(|_, cx| cx.focus_handle());
+        cx.update(|window, cx| window.focus(&other, cx));
+        view.update(&mut cx, |_, cx| cx.emit(gpui::DismissEvent));
+        cx.run_until_parked();
+        assert!(menu(&mut cx).is_none());
+        assert!(
+            cx.update(|window, _| other.is_focused(window)),
+            "the focus stays where it was put"
+        );
+        // closed with Escape, the focus comes back to the tree
+        right_click(&mut cx, point(r.left() + px(90.), r.center().y));
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|window, cx| tree.read(cx).focus.is_focused(window)));
+    }
+
+    // 91 opens a failed test without a place at its own line
+    #[gpui::test]
+    fn a_failed_test_without_a_place_opens_at_its_own_line(cx: &mut TestAppContext) {
+        let (h, mut cx, _tree) = opened(cx, failing("boom"));
+        let r = row(&mut cx, SCENARIO);
+        right_click(&mut cx, point(r.left() + px(90.), r.center().y));
+        choose(&mut cx);
+        assert_eq!(h.seams.urls(), ["vscode://file/tests/a.feature:14"]);
+    }
+}
+
+/// A project whose tree has no test, offering `folders`.
+fn empty_offering(folders: &[&str]) -> AppState {
+    let mut s = testing::project("D:/p", Layout::Maven, 0);
+    s.tree = Some(node("d:", NodeKind::Folder, vec![]));
+    s.subfolders = folders.iter().map(|f| f.to_string()).collect();
+    s
+}
+
+/// `Tree.test.tsx` "offers the folders below an empty project" (SO-01, SO-02): a button per folder under the hint,
+/// which opens it, off while Grace is busy, gone once a tree offers nothing.
+#[gpui::test]
+fn offers_the_folders_below_an_empty_project(cx: &mut TestAppContext) {
+    let (h, mut cx, _tree) = setup(cx, empty_offering(&["karate", "tests/api"]));
+    let area = cx.debug_bounds("tree-message").unwrap();
+    let hint = cx.debug_bounds("tree-empty-hint").expect("the hint");
+    let first = cx.debug_bounds("open-subfolder:karate").expect("Open karate/");
+    let second = cx.debug_bounds("open-subfolder:tests/api").expect("Open tests/api/");
+    for button in [first, second] {
+        assert!(area.contains(&button.center()), "{area:?} {button:?}");
+        assert!(button.top() >= hint.bottom(), "under the hint: {hint:?} {button:?}");
+    }
+    let click = |cx: &mut VisualTestContext, at: gpui::Bounds<gpui::Pixels>| {
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(&mut cx, second);
+    assert_eq!(h.backend.calls(), ["open_subfolder tests/api"]);
+
+    // a discovery or a listing, then a run
+    for (busy, run) in [(true, false), (false, true)] {
+        h.update(&mut cx, |s| {
+            s.busy = busy;
+            s.run.active = run;
+        });
+        click(&mut cx, first);
+        click(&mut cx, second);
+        assert_eq!(h.backend.calls().len(), 1, "busy {busy}, run {run}");
+    }
+
+    h.set(&mut cx, empty_offering(&[]));
+    assert!(cx.debug_bounds("tree-empty-hint").is_some());
+    assert!(cx.debug_bounds("open-subfolder:karate").is_none());
+}
+
+/// The most the walk offers, in a short window: the empty tree scrolls to the last, as Electron Grace's does.
+#[gpui::test]
+fn scrolls_to_the_offers_that_do_not_fit(cx: &mut TestAppContext) {
+    let folders: Vec<String> = (0..10)
+        .map(|i| format!("services/a-long-module-name-{i}/karate"))
+        .collect();
+    let names: Vec<&str> = folders.iter().map(String::as_str).collect();
+    let (_h, mut cx, _tree) = setup(cx, empty_offering(&names));
+    cx.simulate_resize(gpui::size(gpui::px(320.), gpui::px(200.)));
+    cx.run_until_parked();
+    let last = "open-subfolder:services/a-long-module-name-9/karate";
+    let area = cx.debug_bounds("tree-message").unwrap();
+    assert!(cx.debug_bounds(last).unwrap().top() > area.bottom(), "below the view");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: area.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let shown = cx.debug_bounds(last).unwrap();
+    assert!(area.contains(&shown.center()), "{area:?} {shown:?}");
+}
+
+// `Tree.test.tsx` 84: the feature and the scenario holding a breakpoint have the dot
+#[gpui::test]
+fn marks_the_feature_and_the_scenario_holding_a_breakpoint(cx: &mut TestAppContext) {
+    let mut s = state("/p", &["a", "b"]);
+    for (i, line) in [(0, 3), (1, 6)] {
+        s.tree.as_mut().unwrap().children[0].children[0].children[i].line = Some(line);
+    }
+    let (h, mut cx, tree) = setup(cx, s);
+    toggle(&tree, "f:tests/a.feature", &mut cx);
+    let dotted = |cx: &mut VisualTestContext| -> Vec<String> {
+        keys(&tree, cx)
+            .into_iter()
+            .filter(|k| {
+                cx.debug_bounds(Box::leak(format!("breakpoint-mark:{k}").into_boxed_str()))
+                    .is_some()
+            })
+            .collect()
+    };
+    assert!(dotted(&mut cx).is_empty());
+    let set = vec![grace_core::model::events::Breakpoint {
+        file: "tests/a.feature".into(),
+        line: 7,
+    }];
+    h.update(&mut cx, |s| s.breakpoints = set);
+    assert_eq!(dotted(&mut cx), ["f:tests/a.feature", "s:tests/a.feature#1"]);
+    // after the name
+    let at = |cx: &mut VisualTestContext, id: &'static str| cx.debug_bounds(id).unwrap();
+    let row = at(&mut cx, "tree-row:s:tests/a.feature#1");
+    let mark = at(&mut cx, "breakpoint-mark:s:tests/a.feature#1");
+    assert!(mark.left() > row.left() + gpui::px(40.) && mark.right() < row.right());
+    // a new listing of the tests moves the dot with the lines
+    h.update(&mut cx, |s| {
+        s.tree.as_mut().unwrap().children[0].children[0].children[1].line = Some(8);
+        s.trees += 1;
+    });
+    assert_eq!(dotted(&mut cx), ["f:tests/a.feature", "s:tests/a.feature#0"]);
+    h.update(&mut cx, |s| s.breakpoints.clear());
+    assert!(dotted(&mut cx).is_empty());
+}
+
+mod step_debugger;

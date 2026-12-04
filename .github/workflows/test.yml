@@ -1,16 +1,18 @@
 # Windows unit and e2e tests (ADR 0007, ADR 0016, ADR 0017), and GPUI Grace's Rust tests on Windows and Linux (ADR 0031), its minimised idle on runs by hand (ADR 0032). Each job runs on its own VM, so the suites' Java leak
-# checks never see each other's processes. Unit tests run on every PR; e2e only on PRs into main once ready for
-# review, and on manual runs. A release/* or hotfix/* merge back into develop runs nothing: its PR into main did.
+# checks never see each other's processes. Each job runs only for the areas the PR changes (scope); e2e only on PRs
+# into main once ready for review. A run by hand runs every job. A release/* or hotfix/* merge back into develop runs
+# nothing: its PR into main did.
 name: test
 
 on:
   pull_request:
     branches: [develop, main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
 
 permissions:
+  # scope asks whether this commit already passed this workflow
+  actions: read
   contents: read
   pull-requests: read
 
@@ -19,8 +21,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  unit:
+  # The areas the PR changes (cargo xtask scope, docs/specs/2026-11-12-ci-scope.md); a run by hand has no diff and
+  # touches every area. Skipped on a back-merge, so every job after it is too and the run stays skipped.
+  scope:
     if: ${{ !(github.base_ref == 'develop' && (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      electron: ${{ steps.scope.outputs.electron }}
+      gpui: ${{ steps.scope.outputs.gpui }}
+      scripts: ${{ steps.scope.outputs.scripts }}
+    steps:
+      # the PR's merge commit and its first parent, the base it merges into
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - id: scope
+        shell: bash
+        run: cargo xtask scope "$BASE" | tee -a "$GITHUB_OUTPUT"
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+          # marking a PR ready on a commit that already passed this workflow runs nothing again
+          SCOPE_ACTION: ${{ github.event.action }}
+          SCOPE_BASE_REF: ${{ github.base_ref }}
+          SCOPE_WORKFLOW: test.yml
+          SCOPE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+
+  unit:
+    needs: scope
+    if: ${{ needs.scope.outputs.electron == 'true' || needs.scope.outputs.scripts == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
@@ -66,7 +98,8 @@ jobs:
   # GPUI Grace (ADR 0031, migration guide R6.5): clippy and cargo test on both platforms it builds on. Its own job,
   # so the Electron halves keep their time. The first build of GPUI takes several minutes; the cache keeps target/.
   rust:
-    if: ${{ !(github.base_ref == 'develop' && (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))) }}
+    needs: scope
+    if: ${{ needs.scope.outputs.gpui == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -105,9 +138,12 @@ jobs:
           key: vendor-rust-${{ runner.os }}-${{ hashFiles('scripts/fetch-vendor.mjs', 'scripts/vendor.json') }}
       - if: ${{ runner.os == 'Windows' }}
         run: node scripts/fetch-vendor.mjs
+      # the step debugger's listener, from the same source, compiled by the runner's JDK 21 (fetch-vendor.mjs compiles
+      # it on the Windows JRE only)
       - if: ${{ runner.os == 'Linux' }}
         run: |
           node scripts/fetch-vendor.mjs --jar
+          JAVA_HOME="$JAVA_HOME_21_X64" cargo xtask listener
           echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -125,7 +161,8 @@ jobs:
   gpui-idle:
     if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: windows-latest
-    timeout-minutes: 60
+    # two benches, each waiting for a quiet machine up to 5 minutes a round
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -169,9 +206,23 @@ jobs:
               console.log(`::error::GPUI Grace woke ${w} times a second while minimised, over 5: is the idle patch (patches/series) still working?`);
               process.exit(1);
             }'
+      # the step above idles on the home screen; this one with the bench's 2,000-test project open and watch mode on
+      # (docs/specs/2026-11-03-watch-mode.md, Cost)
+      - name: minimised wake-ups, watch mode on
+        run: |
+          npm run bench:gpui -- --watch --out bench-out-watch
+          cat bench-out-watch/bench.md >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+            const w = require("./bench-out-watch/bench.json").medians.b["idle.wakeups.minimised"];
+            console.log(`idle.wakeups.minimised, watch mode on: ${w} a second`);
+            if (w == null || w > 5) {
+              console.log(`::error::GPUI Grace with watch mode on woke ${w} times a second while minimised, over 5.`);
+              process.exit(1);
+            }'
 
   e2e:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.base_ref == 'main' }}
+    needs: scope
+    if: ${{ needs.scope.outputs.electron == 'true' && (github.event_name == 'workflow_dispatch' || github.base_ref == 'main') }}
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:

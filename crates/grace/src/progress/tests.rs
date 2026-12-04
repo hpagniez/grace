@@ -423,6 +423,26 @@ mod the_bar_r14_1 {
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("progress-stripe").unwrap().left(), bar.left());
     }
+
+    /// #379: GPUI clips to the track's box, not to its rounded ends, so a stripe that slid past an end was cut
+    /// square there. It stays on the track, where its own round ends show.
+    #[test]
+    fn the_stripe_never_leaves_the_track_and_crosses_all_of_it() {
+        let spans: Vec<_> = (0..=SLIDE_STEPS)
+            .map(|i| stripe_span(i as f32 / SLIDE_STEPS as f32))
+            .collect();
+        for (left, width) in &spans {
+            assert!(
+                *left >= 0. && *width >= 0. && left + width <= 1.0001,
+                "{left} + {width}"
+            );
+        }
+        // it comes in at the left end, is whole in between and goes out at the right end
+        assert_eq!(spans[0], (0., 0.));
+        assert!(spans.iter().any(|(_, w)| (w - 0.3).abs() < 1e-6));
+        let (left, width) = spans[SLIDE_STEPS as usize];
+        assert!((left - 1.).abs() < 1e-6 && width.abs() < 1e-6, "{left} + {width}");
+    }
 }
 
 mod the_clock {
@@ -455,6 +475,23 @@ mod the_clock {
             let state = p.grace.read(cx).state.clone();
             assert_eq!(mmss(p.elapsed(&state)), "01:01");
         });
+    }
+
+    /// Step debugger R7.2: a result that lands with a pause shows whole at once: no frame comes to finish a spring
+    /// while the run waits.
+    #[gpui::test]
+    fn a_result_that_lands_with_a_pause_is_not_left_half_way(cx: &mut TestAppContext) {
+        let mut s = loaded(2);
+        started(&mut s, 2);
+        s.run.debug = true;
+        let (h, p, mut cx) = view(cx, s);
+        h.update(&mut cx, |s| {
+            result(s, true);
+            s.paused = Some(paused());
+        });
+        let end = widths(&h.grace.read_with(&cx, |g, _| g.state.clone()))[0];
+        assert!(end > 0.);
+        p.read_with(&cx, |p, _| assert_eq!(p.bar.springs[0].position, end));
     }
 
     /// Step debugger R7.2: paused, it says Paused, turns nothing, and holds its time.

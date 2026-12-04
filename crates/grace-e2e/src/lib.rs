@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+pub mod history;
+pub mod properties;
+
 #[cfg(target_os = "linux")]
 mod atspi_driver;
 #[cfg(windows)]
@@ -76,7 +79,7 @@ pub struct States {
     pub focusable: bool,
     pub focused: bool,
     pub selected: bool,
-    /// A check box or a radio button that is on.
+    /// A check box, a radio button or a toggled button (a pressed chip) that is on.
     pub checked: bool,
     pub expanded: Option<bool>,
 }
@@ -127,6 +130,10 @@ pub enum Key {
     AltLeft,
     /// Alt+Right.
     AltRight,
+    /// F10: Step over while a debug run waits.
+    F10,
+    /// Shift+F10, the menu key's other form.
+    ShiftF10,
 }
 
 /// One node of the tree, as read. `path` is its position under the app's window, which `Driver::press` finds again.
@@ -159,6 +166,36 @@ impl Node {
     /// The first node with this role and name.
     pub fn find(&self, role: &Role, name: &str) -> Option<&Node> {
         self.all().into_iter().find(|n| &n.role == role && n.name == name)
+    }
+
+    /// Whether the element a path led to, with this role and name, is this node. A press finds its node again by its
+    /// path, and a tree that changed since the read leads the path to another element; the press then fails here
+    /// instead of landing on that one.
+    pub fn check_found(&self, role: &Role, name: &str) -> Result<()> {
+        if &self.role == role && self.name == name {
+            return Ok(());
+        }
+        Err(format!(
+            "{:?} moved: read {:?} {:?}, found {role:?} {name:?}",
+            self.path, self.role, self.name
+        ))
+    }
+
+    /// Fails a press of a node whose centre (`at`) lies outside its window's client area (`window`), both in the
+    /// backend's coordinates: GPUI answers an accessibility press with a click at that centre, uncut by any box, and
+    /// a click outside the window lands on nothing, so the press did nothing.
+    // shortcut: a centre clipped by a scroll area or covered by an overlay inside the window still passes; check the
+    // hit-tested element if a press is lost that way
+    pub fn check_in_window(&self, at: Rect, window: Rect) -> Result<()> {
+        let (x, y) = at.centre();
+        if (window.x..window.x + window.width).contains(&x) && (window.y..window.y + window.height).contains(&y) {
+            return Ok(());
+        }
+        Err(format!(
+            "{:?} {:?} {:?} lies outside the window: its centre ({x}, {y}) is not in {window:?}, and a press there \
+             clicks nothing",
+            self.path, self.role, self.name
+        ))
     }
 
     /// Every interactive node without a name, as `role at path`: what the tree check fails on (guide R8.2).
@@ -208,6 +245,8 @@ pub trait Driver {
     fn key(&self, key: Key) -> Result<()>;
     /// Clicks the pointer on the node's centre, as a person does to put the focus in a text box.
     fn click(&self, node: &Node) -> Result<()>;
+    /// Clicks the pointer's right button on the node's centre, as a person does to ask for its menu.
+    fn right_click(&self, node: &Node) -> Result<()>;
     /// Types `text` on the keyboard, into the control with the focus.
     fn type_text(&self, text: &str) -> Result<()>;
     /// Asks the window to close, as its close button does: Grace then saves, stops a run and quits (Playwright's
@@ -381,6 +420,12 @@ impl App {
         Self::launch_in(data, env)
     }
 
+    /// Ends this Grace, keeping its data folder, for a test that changes it before the next start (`launch_in`).
+    pub fn stop(mut self) -> PathBuf {
+        self.keep = true;
+        self.data.clone()
+    }
+
     /// `settings.json` as Grace wrote it, or `null` when there is none.
     pub fn settings(&self) -> serde_json::Value {
         std::fs::read_to_string(self.data.join("settings.json"))
@@ -397,6 +442,57 @@ impl App {
     /// Answers the next file dialogs, Import from file…'s, with `file`.
     pub fn answer_file(&self, file: Option<&Path>) -> Result<()> {
         self.answer("file", file)
+    }
+
+    /// Answers the next save dialogs, Export's, with `file` as the place chosen; `None` closes them.
+    pub fn answer_save(&self, file: Option<&Path>) -> Result<()> {
+        self.answer("save", file)
+    }
+
+    /// Answers whether a program is registered for a link, as a machine with or without VS Code (OE-11): the app's
+    /// `e2e` seams then record the link or refuse it.
+    pub fn answer_vscode_installed(&self, installed: bool) -> Result<()> {
+        let file = seams_file(&self.data);
+        let mut answers = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| serde_json::json!({}));
+        answers["vscode"] = serde_json::json!(installed);
+        std::fs::write(file, answers.to_string()).map_err(|e| e.to_string())
+    }
+
+    /// The links Grace handed to the system, in order (`e2e-seams.jsonl`): Open in VS Code's.
+    pub fn opened_urls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.data.join("e2e-seams.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["seam"] == "url")
+            .filter_map(|v| v["url"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// The names the save dialogs proposed, in order (`e2e-seams.jsonl`): Export's.
+    pub fn save_dialogs(&self) -> Vec<String> {
+        std::fs::read_to_string(self.data.join("e2e-seams.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["seam"] == "save")
+            .filter_map(|v| v["name"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// The texts Grace put on the clipboard, in order (`e2e-seams.jsonl`): Copy as cURL's.
+    pub fn copies(&self) -> Vec<String> {
+        std::fs::read_to_string(self.data.join("e2e-seams.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["seam"] == "copy")
+            .filter_map(|v| v["text"].as_str().map(str::to_string))
+            .collect()
     }
 
     /// Sets one seam's answer and keeps the others'.
@@ -535,8 +631,10 @@ impl App {
         &self.data
     }
 
+    /// The tree as it is now. A read is hundreds of calls, one per node, and a node that goes between two of them
+    /// fails the whole read: such a read is made again, for up to 2 s.
     pub fn tree(&self) -> Result<Node> {
-        self.driver.tree()
+        retried(Duration::from_secs(2), || self.driver.tree())
     }
 
     /// Where the system says the keyboard focus is (Windows only), for a failure's message.
@@ -593,7 +691,13 @@ impl App {
             match tried {
                 Ok(()) => return Ok(()),
                 Err(e) if start.elapsed() > Duration::from_secs(5) => return Err(e),
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => {
+                    // in the test's output, so a CI log shows a press the tree moved under
+                    if e.contains(" moved: ") {
+                        eprintln!("press_named {role:?} {name:?} retried: {e}");
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
         }
     }
@@ -608,6 +712,10 @@ impl App {
 
     pub fn click(&self, node: &Node) -> Result<()> {
         self.driver.click(node)
+    }
+
+    pub fn right_click(&self, node: &Node) -> Result<()> {
+        self.driver.right_click(node)
     }
 
     pub fn type_text(&self, text: &str) -> Result<()> {
@@ -742,9 +850,40 @@ fn area(v: &serde_json::Value) -> Option<Area> {
     })
 }
 
+/// `read` again every 50 ms until it answers, for up to `during`; then its last error.
+fn retried<T>(during: Duration, mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    let start = Instant::now();
+    loop {
+        match read() {
+            Err(_) if start.elapsed() < during => std::thread::sleep(Duration::from_millis(50)),
+            answer => return answer,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_that_fails_once_is_tried_again() {
+        let mut reads = 0;
+        let got = retried(Duration::from_secs(2), || {
+            reads += 1;
+            if reads == 1 {
+                Err("a node went mid-read".to_string())
+            } else {
+                Ok(reads)
+            }
+        });
+        assert_eq!(got, Ok(2));
+    }
+
+    #[test]
+    fn a_read_that_keeps_failing_gives_its_last_error() {
+        let got: Result<()> = retried(Duration::ZERO, || Err("no reply".to_string()));
+        assert_eq!(got, Err("no reply".to_string()));
+    }
 
     fn node(role: Role, name: &str, children: Vec<Node>) -> Node {
         Node {
@@ -770,6 +909,47 @@ mod tests {
         assert!(tree.find(&Role::Button, "Run all").is_some());
         assert!(tree.find(&Role::Button, "Cancel").is_none());
         assert!(tree.find(&Role::Status, "Run all").is_none());
+    }
+
+    #[test]
+    fn a_node_is_found_only_where_its_role_and_name_are_the_same() {
+        let mut read = node(Role::Button, "Clear", vec![]);
+        read.path = vec![1, 5];
+        assert!(read.check_found(&Role::Button, "Clear").is_ok());
+        let moved = read.check_found(&Role::Button, "Run all").unwrap_err();
+        assert_eq!(moved, r#"[1, 5] moved: read Button "Clear", found Button "Run all""#);
+        assert!(read.check_found(&Role::TreeItem, "Clear").is_err());
+    }
+
+    #[test]
+    fn a_press_whose_centre_is_outside_the_window_fails() {
+        let mut read = node(Role::Button, "Re-run failed", vec![]);
+        read.path = vec![1, 9];
+        let window = Rect {
+            x: 8,
+            y: 31,
+            width: 1008,
+            height: 700,
+        };
+        // the History row's last button on a 1024 px screen: 949 to 1079 in the window, its centre past the edge
+        let past = Rect {
+            x: 8 + 949,
+            y: 31 + 500,
+            width: 130,
+            height: 24,
+        };
+        assert_eq!(
+            read.check_in_window(past, window).unwrap_err(),
+            r#"[1, 9] Button "Re-run failed" lies outside the window: its centre (1022, 543) is not in Rect { x: 8, y: 31, width: 1008, height: 700 }, and a press there clicks nothing"#
+        );
+        let cut = Rect { x: 8 + 908, ..past };
+        assert!(read.check_in_window(cut, window).is_ok());
+        let below = Rect {
+            x: 100,
+            y: 31 + 700,
+            ..past
+        };
+        assert!(read.check_in_window(below, window).is_err());
     }
 
     #[test]

@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, Task};
 use grace_core::model::env::{ImportResult, PropertiesEdit};
-use grace_core::model::events::AppEvent;
+use grace_core::model::events::{AppEvent, DebugCommand, FileStep};
 use grace_core::model::tags::FilterState;
-use grace_core::runner::Runner;
+use grace_core::runner::{Runner, RunnerOptions};
 use grace_core::state::AppState;
 
 use crate::seams::Seams;
@@ -24,6 +24,8 @@ pub trait Backend: Send + Sync + 'static {
     /// Opens a folder the person picked; true if it is now the open project.
     fn open(&self, root: &str) -> std::io::Result<bool>;
     fn open_recent(&self, root: &str) -> std::io::Result<()>;
+    /// Opens a folder the empty tree offered, relative to the open project (SO-07).
+    fn open_subfolder(&self, folder: &str) -> std::io::Result<()>;
     fn remove_recent(&self, root: &str);
     /// Checks the saved recent folders and sends them.
     fn send_recent(&self);
@@ -34,10 +36,22 @@ pub trait Backend: Send + Sync + 'static {
     fn replay(&self) -> Vec<AppEvent>;
     /// Lists the open project's tests again.
     fn refresh(&self) -> std::io::Result<()>;
+    /// Turns watch mode on or off; the runner sends the choice in force.
+    fn set_watch(&self, on: bool);
+    /// Builds the open project's Java code with its own build tool, then lists the tests again.
+    fn build(&self) -> std::io::Result<()>;
     /// Runs the tests under a node: the tree's root for Run all.
     fn run(&self, key: &str) -> std::io::Result<()>;
+    /// Runs the tests under a node with the step debugger (step debugger R2).
+    fn debug(&self, key: &str) -> std::io::Result<()>;
+    /// Pause, continue or step in the debug run going on; nothing with none.
+    fn debug_command(&self, command: DebugCommand);
+    /// Runs a listed run again on its environment and filter (RH-06).
+    fn rerun(&self, id: &str) -> std::io::Result<()>;
     /// Runs again the tests that failed in a listed run.
     fn rerun_failed(&self, id: &str) -> std::io::Result<()>;
+    /// Deletes the open project's run folders; the runner sends the empty history back.
+    fn clear_history(&self);
     fn cancel(&self);
     /// Sets the open project's tag filter; the runner sends it back as an event.
     fn set_filter(&self, filter: FilterState);
@@ -49,6 +63,18 @@ pub trait Backend: Send + Sync + 'static {
     fn save_properties(&self, edit: &PropertiesEdit) -> bool;
     /// The last run's HTML report, if it is there.
     fn report_path(&self) -> Option<PathBuf>;
+    /// The HTML report of a listed run, if it has one. Never takes a path (history R4).
+    fn run_report_path(&self, id: &str) -> Option<PathBuf>;
+    /// The folder and proposed zip name of a listed run's report, if it has one (export spec R2).
+    fn export_source(&self, id: &str) -> Option<grace_core::runner::ExportSource>;
+    /// A tree path or an absolute path as a file of the open project that Open in VS Code may open (OE-05, OE-06).
+    fn editor_file(&self, file: &str) -> Option<PathBuf>;
+    /// A test's steps as its feature file has them, before any run (step debugger R4.1).
+    fn steps(&self, key: &str) -> Option<Vec<FileStep>>;
+    /// Adds or removes a breakpoint; the runner sends the whole set back.
+    fn toggle_breakpoint(&self, file: &str, line: u32);
+    /// The trend of the node `key` (the whole tree when None) over the stored runs of the environment picked now.
+    fn trend(&self, key: Option<&str>) -> Vec<grace_core::model::trends::TrendPoint>;
 }
 
 impl Backend for Runner {
@@ -57,6 +83,9 @@ impl Backend for Runner {
     }
     fn open_recent(&self, root: &str) -> std::io::Result<()> {
         Runner::open_recent(self, root)
+    }
+    fn open_subfolder(&self, folder: &str) -> std::io::Result<()> {
+        Runner::open_subfolder(self, folder)
     }
     fn remove_recent(&self, root: &str) {
         Runner::remove_recent(self, root)
@@ -76,11 +105,29 @@ impl Backend for Runner {
     fn refresh(&self) -> std::io::Result<()> {
         Runner::refresh(self)
     }
+    fn set_watch(&self, on: bool) {
+        Runner::set_watch(self, on)
+    }
+    fn build(&self) -> std::io::Result<()> {
+        Runner::build(self)
+    }
     fn run(&self, key: &str) -> std::io::Result<()> {
         Runner::run(self, key)
     }
+    fn debug(&self, key: &str) -> std::io::Result<()> {
+        Runner::debug(self, key)
+    }
+    fn debug_command(&self, command: DebugCommand) {
+        Runner::debug_command(self, command)
+    }
+    fn rerun(&self, id: &str) -> std::io::Result<()> {
+        Runner::rerun(self, id)
+    }
     fn rerun_failed(&self, id: &str) -> std::io::Result<()> {
         Runner::rerun_failed(self, id)
+    }
+    fn clear_history(&self) {
+        Runner::clear_history(self)
     }
     fn cancel(&self) {
         Runner::cancel(self)
@@ -99,6 +146,24 @@ impl Backend for Runner {
     }
     fn report_path(&self) -> Option<PathBuf> {
         Runner::report_path(self)
+    }
+    fn run_report_path(&self, id: &str) -> Option<PathBuf> {
+        Runner::run_report_path(self, id)
+    }
+    fn export_source(&self, id: &str) -> Option<grace_core::runner::ExportSource> {
+        Runner::export_source(self, id)
+    }
+    fn editor_file(&self, file: &str) -> Option<PathBuf> {
+        Runner::editor_file(self, file)
+    }
+    fn steps(&self, key: &str) -> Option<Vec<FileStep>> {
+        Runner::steps(self, key)
+    }
+    fn toggle_breakpoint(&self, file: &str, line: u32) {
+        Runner::toggle_breakpoint(self, file, line)
+    }
+    fn trend(&self, key: Option<&str>) -> Vec<grace_core::model::trends::TrendPoint> {
+        Runner::trend(self, key)
     }
 }
 
@@ -152,6 +217,10 @@ impl Grace {
                 let applied = this.update(cx, |grace, cx| {
                     for e in &batch {
                         grace.state_mut().reduce(e);
+                        // the runner sends it once the watcher is on: `bench/gpui.mjs` waits for it under `--watch`
+                        if matches!(e, AppEvent::Watch { on: true }) {
+                            crate::probe::mark("watch_on");
+                        }
                     }
                     cx.notify();
                 });
@@ -164,6 +233,9 @@ impl Grace {
                 cx.background_executor().timer(crate::spin::until_next_step_now()).await;
             }
         });
+        // while a debug run waits, no mark turns (step debugger R7.2); this runs before any view draws the new state
+        cx.observe_self(|grace, cx| crate::spin::hold(grace.state.paused.is_some(), cx))
+            .detach();
         let (_, order) = async_channel::bounded(1);
         Self {
             state: Rc::new(AppState::new()),
@@ -288,6 +360,11 @@ impl Grace {
         self.background(cx, Order::Start, move |b| b.open_recent(&root));
     }
 
+    /// The empty tree's "Open <folder>/" (sub-folder offer R4).
+    pub fn open_subfolder(&mut self, folder: String, cx: &mut Context<Self>) {
+        self.background(cx, Order::Start, move |b| b.open_subfolder(&folder));
+    }
+
     pub fn remove_recent(&mut self, root: String, cx: &mut Context<Self>) {
         self.background(cx, Order::End, move |b| {
             b.remove_recent(&root);
@@ -315,6 +392,19 @@ impl Grace {
         self.background(cx, Order::Start, |b| b.refresh());
     }
 
+    /// The toolbar's Watch toggle (watch mode R1). Allowed during a run.
+    pub fn set_watch(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.background(cx, Order::End, move |b| {
+            b.set_watch(on);
+            Ok(())
+        });
+    }
+
+    /// The notice's Build button: builds the project's Java code (build from the notice R1).
+    pub fn build(&mut self, cx: &mut Context<Self>) {
+        self.background(cx, Order::Start, |b| b.build());
+    }
+
     /// Run all: every test of the tree, whatever the filter hides (the runner applies the filter).
     pub fn run_all(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.state.tree.as_ref().map(|t| t.key.clone()) else {
@@ -328,7 +418,25 @@ impl Grace {
         let Some(id) = self.state.history.first().map(|h| h.id.clone()) else {
             return;
         };
+        self.rerun_failed_of(id, cx);
+    }
+
+    /// Re-run failed on a row of the History tab: that run's failed tests (RH-04).
+    pub fn rerun_failed_of(&mut self, id: String, cx: &mut Context<Self>) {
         self.background(cx, Order::Start, move |b| b.rerun_failed(&id));
+    }
+
+    /// Re-run on a row of the History tab: that run's node, or tests, on its environment and filter (RH-06).
+    pub fn rerun(&mut self, id: String, cx: &mut Context<Self>) {
+        self.background(cx, Order::Start, move |b| b.rerun(&id));
+    }
+
+    /// Clear history, once the person confirmed it (RH-10). The runner refuses while it is busy.
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.background(cx, Order::End, |b| {
+            b.clear_history();
+            Ok(())
+        });
     }
 
     /// Runs the tests under a row of the tree.
@@ -336,9 +444,29 @@ impl Grace {
         self.background(cx, Order::Start, move |b| b.run(&key));
     }
 
+    /// A debug run of the tests under a row of the tree (the row's Debug button, Ctrl+Shift+Enter).
+    pub fn debug(&mut self, key: String, cx: &mut Context<Self>) {
+        self.background(cx, Order::Start, move |b| b.debug(&key));
+    }
+
+    /// Pause, Continue, Step over or Step into. Sent in turn behind the calls made before it, which are all quick
+    /// during a run, so a breakpoint toggled before Continue is in force, and two presses stay in order.
+    pub fn debug_command(&mut self, command: DebugCommand, cx: &mut Context<Self>) {
+        self.background(cx, Order::End, move |b| {
+            b.debug_command(command);
+            Ok(())
+        });
+    }
+
     /// The tree's selection, which the details pane shows.
     pub fn select(&mut self, key: &str, cx: &mut Context<Self>) {
         self.state_mut().select(key);
+        cx.notify();
+    }
+
+    /// Selects a test the tree may not show: the tree opens the rows above it and scrolls to it (#229 R4.3).
+    pub fn reveal(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.state_mut().reveal(key);
         cx.notify();
     }
 
@@ -348,6 +476,18 @@ impl Grace {
             self.state_mut().show_panel(panel);
             cx.notify();
         }
+    }
+
+    /// The call the details pane shows in place of the node.
+    pub fn select_call(&mut self, at: grace_core::state::CallRef, cx: &mut Context<Self>) {
+        self.state_mut().select_call(at);
+        cx.notify();
+    }
+
+    /// A click on an HTTP status group's chip; `None` is All.
+    pub fn toggle_group(&mut self, group: Option<grace_core::model::http::HttpGroup>, cx: &mut Context<Self>) {
+        self.state_mut().toggle_group(group);
+        cx.notify();
     }
 
     /// The tag filter. The window never edits the filter itself: the runner sends it back.
@@ -413,6 +553,104 @@ impl Grace {
         .detach();
     }
 
+    /// Report on a row of the History tab: that run's HTML report in the default browser (RH-02).
+    pub fn open_run_report(&mut self, id: String, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let seams = Arc::clone(&self.seams);
+        let path = cx.background_spawn(async move { backend.run_report_path(&id) });
+        cx.spawn(async move |_, cx| {
+            if let Some(path) = path.await {
+                cx.update(|cx| seams.open_path(&path, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// A test's steps as its feature file has them, read off the UI thread (step debugger R4.1).
+    pub fn steps(&self, key: String, cx: &mut Context<Self>) -> gpui::Task<Option<Vec<FileStep>>> {
+        let backend = Arc::clone(&self.backend);
+        cx.background_spawn(async move { backend.steps(&key) })
+    }
+
+    /// A step's breakpoint toggle. The window never edits the set itself: the runner sends it back.
+    pub fn toggle_breakpoint(&mut self, file: String, line: u32, cx: &mut Context<Self>) {
+        self.background(cx, Order::End, move |b| {
+            b.toggle_breakpoint(&file, line);
+            Ok(())
+        });
+    }
+
+    /// The trend of the node `key` (the whole tree when None) over the stored runs, read from disk off the UI thread
+    /// (trends R5.4): the strip of the History tab asks it.
+    pub fn trend(
+        &self,
+        key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Vec<grace_core::model::trends::TrendPoint>> {
+        let backend = Arc::clone(&self.backend);
+        cx.background_spawn(async move { backend.trend(key.as_deref()) })
+    }
+
+    /// Export on a row of the History tab: asks where to save the run's report, writes it there as a zip off the UI
+    /// thread and says where it went, or why it could not be written. Closing the dialog does nothing (ER-07).
+    pub fn export_report(&mut self, id: String, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let seams = Arc::clone(&self.seams);
+        let source = cx.background_spawn(async move { backend.export_source(&id) });
+        cx.spawn(async move |this, cx| {
+            let Some(source) = source.await else {
+                return;
+            };
+            let Some(dest) = seams.pick_save(&source.name, cx).await else {
+                return;
+            };
+            let to = dest.clone();
+            let written = cx
+                .background_spawn(async move { grace_core::report_zip::zip_report(&source.dir, &to) })
+                .await;
+            let text = match written {
+                Ok(()) => format!("Report saved to {}", dest.display()),
+                Err(e) => format!("The report could not be saved: {e}"),
+            };
+            let _ = this.update(cx, |grace, cx| {
+                grace.state_mut().reduce(&AppEvent::notice(text));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open in VS Code (OE-01 to OE-06): `file`, a tree path or the place Karate wrote, at `line`. The runner checks it is
+    /// a file of the open project; a refusal and a machine without VS Code each say so in a notice.
+    pub fn open_in_editor(&mut self, file: String, line: u32, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let seams = Arc::clone(&self.seams);
+        let checked = cx.background_spawn(async move { backend.editor_file(&file) });
+        cx.spawn(async move |this, cx| {
+            let notice = match checked.await {
+                None => Some("Grace opens only files of the open project"),
+                Some(abs) => {
+                    let url = grace_core::editor::vscode_url(&abs, line);
+                    // Windows would otherwise offer to find an app for the link
+                    let opened = cx.update(|cx| seams.open_url(&url, cx));
+                    (!opened).then_some("Open in VS Code needs VS Code installed")
+                }
+            };
+            if let Some(text) = notice {
+                let _ = this.update(cx, |grace, cx| {
+                    grace.state_mut().reduce(&AppEvent::notice(text));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Copy as cURL: puts `text` on the clipboard.
+    pub fn copy(&self, text: &str, cx: &mut Context<Self>) {
+        self.seams.copy(text, cx);
+    }
+
     /// Cancels a run and waits for Java to end, off the UI thread.
     pub fn dispose(&self, cx: &App) -> Task<()> {
         let backend = Arc::clone(&self.backend);
@@ -437,14 +675,17 @@ pub fn new_app(
     cx: &mut App,
 ) -> Entity<Grace> {
     let (tx, rx) = events();
-    let runner = Runner::new(
+    let mut options = RunnerOptions::new(
         data_dir.clone(),
         vendor,
         Arc::new(grace_core::secrets::os_secret_box()),
-        move |e| {
+        Arc::new(move |e| {
             let _ = tx.try_send(e); // unbounded: fails only once the window is gone
-        },
+        }),
     );
+    // an end-to-end test runs only the wrapper it wrote, never the machine's Maven or Gradle (find-build-tools, Tests)
+    options.lookup_env = cfg!(feature = "e2e").then(Vec::new);
+    let runner = Runner::with_options(options);
     cx.new(|cx| Grace::new(Arc::new(runner), seams, data_dir, rx, cx))
 }
 
@@ -457,15 +698,30 @@ pub mod fake {
     #[derive(Default)]
     pub struct FakeBackend {
         pub calls: Mutex<Vec<String>>,
+        /// The trends asked for, apart from `calls`: the History tab asks one whenever it shows.
+        pub asked: Mutex<Vec<String>>,
         /// Each edit Save sent.
         pub edits: Mutex<Vec<PropertiesEdit>>,
         /// Answers Save with false, as the runner does after a notice.
         pub refuse_save: std::sync::atomic::AtomicBool,
+        /// Answers every file with "not a file of the open project".
+        pub refuse_editor: std::sync::atomic::AtomicBool,
+        /// The run folder Export zips, for a test that writes a real zip; none is a folder that is not there.
+        pub export_dir: Mutex<Option<PathBuf>>,
+        /// What `trend` answers for a key, the whole tree being `None`; an empty trend for a key not set.
+        pub trends: Mutex<std::collections::HashMap<Option<String>, Vec<grace_core::model::trends::TrendPoint>>>,
+        /// What `steps` answers for a test; none for a key not set, as for a file that cannot be read.
+        pub steps: Mutex<std::collections::HashMap<String, Vec<FileStep>>>,
+        /// The tests `steps` was asked for, apart from `calls`: Details asks as it shows a test.
+        pub steps_asked: Mutex<Vec<String>>,
     }
 
     impl FakeBackend {
         pub fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
+        }
+        pub fn trends_asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
         }
         fn record(&self, call: String) {
             self.calls.lock().unwrap().push(call);
@@ -479,6 +735,10 @@ pub mod fake {
         }
         fn open_recent(&self, root: &str) -> std::io::Result<()> {
             self.record(format!("open_recent {root}"));
+            Ok(())
+        }
+        fn open_subfolder(&self, folder: &str) -> std::io::Result<()> {
+            self.record(format!("open_subfolder {folder}"));
             Ok(())
         }
         fn remove_recent(&self, root: &str) {
@@ -497,17 +757,38 @@ pub mod fake {
             self.record("replay".into());
             vec![AppEvent::Opening { root: None }, AppEvent::Busy { busy: false }]
         }
+        fn set_watch(&self, on: bool) {
+            self.record(format!("set_watch {on}"));
+        }
         fn refresh(&self) -> std::io::Result<()> {
             self.record("refresh".into());
+            Ok(())
+        }
+        fn build(&self) -> std::io::Result<()> {
+            self.record("build".into());
             Ok(())
         }
         fn run(&self, key: &str) -> std::io::Result<()> {
             self.record(format!("run {key}"));
             Ok(())
         }
+        fn debug(&self, key: &str) -> std::io::Result<()> {
+            self.record(format!("debug {key}"));
+            Ok(())
+        }
+        fn debug_command(&self, command: DebugCommand) {
+            self.record(format!("debug_command {command:?}"));
+        }
+        fn rerun(&self, id: &str) -> std::io::Result<()> {
+            self.record(format!("rerun {id}"));
+            Ok(())
+        }
         fn rerun_failed(&self, id: &str) -> std::io::Result<()> {
             self.record(format!("rerun_failed {id}"));
             Ok(())
+        }
+        fn clear_history(&self) {
+            self.record("clear_history".into());
         }
         fn cancel(&self) {
             self.record("cancel".into());
@@ -530,6 +811,41 @@ pub mod fake {
         fn report_path(&self) -> Option<PathBuf> {
             self.record("report_path".into());
             Some(PathBuf::from("/out/karate-summary.html"))
+        }
+        fn run_report_path(&self, id: &str) -> Option<PathBuf> {
+            self.record(format!("run_report_path {id}"));
+            Some(PathBuf::from(format!("/runs/{id}/karate-summary.html")))
+        }
+        fn export_source(&self, id: &str) -> Option<grace_core::runner::ExportSource> {
+            self.record(format!("export_source {id}"));
+            Some(grace_core::runner::ExportSource {
+                dir: self
+                    .export_dir
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from(format!("/runs/{id}"))),
+                name: format!("p-report-{id}.zip"),
+            })
+        }
+        fn editor_file(&self, file: &str) -> Option<PathBuf> {
+            self.record(format!("editor_file {file}"));
+            (!self.refuse_editor.load(std::sync::atomic::Ordering::SeqCst)).then(|| PathBuf::from(file))
+        }
+        fn steps(&self, key: &str) -> Option<Vec<FileStep>> {
+            self.steps_asked.lock().unwrap().push(key.into());
+            self.steps.lock().unwrap().get(key).cloned()
+        }
+        fn toggle_breakpoint(&self, file: &str, line: u32) {
+            self.record(format!("toggle_breakpoint {file} {line}"));
+        }
+        fn trend(&self, key: Option<&str>) -> Vec<grace_core::model::trends::TrendPoint> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("trend {}", key.unwrap_or("null")));
+            let answers = self.trends.lock().unwrap();
+            answers.get(&key.map(str::to_owned)).cloned().unwrap_or_default()
         }
     }
 }
@@ -645,5 +961,59 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(backend.calls(), ["open /work/api"]);
         assert_eq!(seams.asked(), vec![None]); // no recent folder: the dialog's own start
+    }
+
+    mod open_in_editor {
+        use super::*;
+
+        fn editor(cx: &mut TestAppContext) -> (Entity<Grace>, Arc<FakeBackend>, Arc<FakeSeams>) {
+            let backend = Arc::new(FakeBackend::default());
+            let seams = Arc::new(FakeSeams::default());
+            let (_tx, rx) = events();
+            std::mem::forget(_tx);
+            let (b, s): (Arc<dyn Backend>, Arc<dyn Seams>) = (backend.clone(), seams.clone());
+            let g = cx.update(|cx| cx.new(|cx| Grace::new(b, s, PathBuf::new(), rx, cx)));
+            (g, backend, seams)
+        }
+
+        fn notice(g: &Entity<Grace>, cx: &mut TestAppContext) -> Option<String> {
+            g.read_with(cx, |g, _| g.state.notice.as_ref().map(|n| n.text.clone()))
+        }
+
+        #[gpui::test]
+        fn hands_the_checked_file_to_the_system_as_a_vs_code_link(cx: &mut TestAppContext) {
+            let (g, backend, seams) = editor(cx);
+            g.update(cx, |g, cx| g.open_in_editor("C:/p/tests/a#b.feature".into(), 12, cx));
+            cx.run_until_parked();
+            assert_eq!(backend.calls(), ["editor_file C:/p/tests/a#b.feature"]);
+            assert_eq!(seams.urls(), ["vscode://file/C:/p/tests/a%23b.feature:12"]);
+            assert_eq!(notice(&g, cx), None);
+        }
+
+        #[gpui::test]
+        fn says_so_and_opens_nothing_for_a_file_outside_the_open_project(cx: &mut TestAppContext) {
+            let (g, backend, seams) = editor(cx);
+            backend.refuse_editor.store(true, std::sync::atomic::Ordering::SeqCst);
+            g.update(cx, |g, cx| g.open_in_editor("C:/Windows/win.ini".into(), 1, cx));
+            cx.run_until_parked();
+            assert_eq!(
+                notice(&g, cx).as_deref(),
+                Some("Grace opens only files of the open project")
+            );
+            assert!(seams.urls().is_empty());
+        }
+
+        #[gpui::test]
+        fn says_so_and_opens_nothing_when_no_program_takes_the_link(cx: &mut TestAppContext) {
+            let (g, _, seams) = editor(cx);
+            seams.no_program.store(true, std::sync::atomic::Ordering::SeqCst);
+            g.update(cx, |g, cx| g.open_in_editor("C:/p/tests/a.feature".into(), 3, cx));
+            cx.run_until_parked();
+            assert_eq!(
+                notice(&g, cx).as_deref(),
+                Some("Open in VS Code needs VS Code installed")
+            );
+            assert!(seams.urls().is_empty());
+        }
     }
 }

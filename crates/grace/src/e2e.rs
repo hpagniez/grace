@@ -165,12 +165,21 @@ impl Render for Gallery {
                     },
                 )),
             )
+            // past the window's right edge, where a press clicks nothing: the driver's press of it fails
+            .child(div().absolute().top_4().left(gpui::relative(1.)).child(
+                button("outside", "Outside the window", ButtonKind::Plain, ButtonSize::Medium).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.presses += 1;
+                        cx.notify();
+                    },
+                )),
+            ))
             .child(tips)
     }
 }
 
 /// The seams' answers for an end-to-end test (migration guide, Architecture). `GRACE_E2E_SEAMS` names a JSON file the
-/// test writes, read at each ask so a test can change the answer between two: `{"folder": "<path>" | null, "file": "<path>" | null}`. Each ask
+/// test writes, read at each ask so a test can change the answer between two: `{"folder": "<path>" | null, "file": "<path>" | null, "save": "<path>" | null, "vscode": false}`. Each ask
 /// is appended to `<data folder>/e2e-seams.jsonl`, `{"seam": "folder", "start": "<path>" | null}`, as the Playwright
 /// tests recorded `dialog.showOpenDialog`'s options.
 pub struct E2eSeams {
@@ -214,6 +223,36 @@ impl crate::seams::Seams for E2eSeams {
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v.get("file")?.as_str().map(std::path::PathBuf::from));
+        Box::pin(async move { answer })
+    }
+
+    /// `{"vscode": false}`: no program is registered for a link, as on a machine without VS Code (OE-11); nothing is
+    /// recorded then. Otherwise the link is recorded, as `shell.openExternal` was stubbed, never opened.
+    fn open_url(&self, url: &str, _cx: &mut gpui::App) -> bool {
+        let installed = std::fs::read_to_string(&self.answers)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("vscode")?.as_bool())
+            .unwrap_or(true);
+        if installed {
+            self.record(serde_json::json!({ "seam": "url", "url": url }));
+        }
+        installed
+    }
+
+    /// Records the text instead of putting it on the clipboard of the machine the test runs on.
+    fn copy(&self, text: &str, _cx: &mut gpui::App) {
+        self.record(serde_json::json!({ "seam": "copy", "text": text }));
+    }
+
+    /// `{"save": "<path>" | null}`: where Export's dialog saves; closing the dialog when none. The proposed name is
+    /// recorded, as `showSaveDialog`'s options were.
+    fn pick_save(&self, name: &str, _cx: &mut gpui::AsyncApp) -> crate::seams::Answer<Option<std::path::PathBuf>> {
+        self.record(serde_json::json!({ "seam": "save", "name": name }));
+        let answer = std::fs::read_to_string(&self.answers)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("save")?.as_str().map(std::path::PathBuf::from));
         Box::pin(async move { answer })
     }
 

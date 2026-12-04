@@ -12,10 +12,11 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    CLR_INVALID, GetDC, GetMonitorInfoW, GetPixel, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC,
+    CLR_INVALID, ClientToScreen, GetDC, GetMonitorInfoW, GetPixel, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, ReleaseDC,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GCLP_HICON, GetAncestor, GetClassLongPtrW, GetForegroundWindow, WindowFromPoint,
+    GA_ROOT, GCLP_HICON, GetAncestor, GetClassLongPtrW, GetClientRect, GetForegroundWindow, WindowFromPoint,
 };
 use windows::core::BOOL;
 
@@ -165,11 +166,7 @@ impl UiaDriver {
             height: r.get_height(),
         });
         Ok(Node {
-            // AccessKit gives a dialog UI Automation's Window type, as Chromium does: one inside the window is a dialog
-            role: match role(e.get_control_type().map_err(err)?) {
-                Role::Window if !path.is_empty() => Role::Dialog,
-                r => r,
-            },
+            role: node_role(e, !path.is_empty())?,
             name: e.get_name().unwrap_or_default(),
             description,
             value,
@@ -197,6 +194,7 @@ impl Driver for UiaDriver {
 
     fn press(&self, node: &Node) -> Result<()> {
         let mut at = self.window()?;
+        let hwnd: HWND = at.get_native_window_handle().map_err(err)?.into();
         for &i in &node.path {
             at = self
                 .children(&at)
@@ -204,15 +202,22 @@ impl Driver for UiaDriver {
                 .nth(i)
                 .ok_or_else(|| format!("{:?} is gone", node.path))?;
         }
+        // the tree may have changed since the read, and the path then leads to another element
+        node.check_found(
+            &node_role(&at, !node.path.is_empty())?,
+            &at.get_name().unwrap_or_default(),
+        )?;
         // a click brings its window to the foreground first: a dialog opened in a window that is not active never
         // gets the focus, and the keys after it went nowhere (#301)
         self.to_foreground()?;
         // as a click would: AccessKit gives Invoke to a button, Toggle to a check box, and neither to a button that
         // opens something (ExpandCollapse) or to a tree item; a tree item takes a click of the pointer on its centre
         if let Ok(invoke) = at.get_pattern::<UIInvokePattern>() {
+            self.check_in_window(node, &at, hwnd)?;
             return invoke.invoke().map_err(err);
         }
         if let Ok(toggle) = at.get_pattern::<UITogglePattern>() {
+            self.check_in_window(node, &at, hwnd)?;
             return toggle.toggle().map_err(err);
         }
         // a button that opens something takes the focus and Space, as from the keyboard: its centre can be under
@@ -221,11 +226,8 @@ impl Driver for UiaDriver {
             at.set_focus().map_err(err)?;
             return Keyboard::new().send_keys("{space}").map_err(err);
         }
-        let r = at
-            .get_bounding_rectangle()
-            .map_err(|e| format!("{:?} {:?}: {e}", node.role, node.name))?;
-        let centre = Point::new(r.get_left() + r.get_width() / 2, r.get_top() + r.get_height() / 2);
-        Mouse::new().click(&centre).map_err(err)
+        let (x, y) = self.check_in_window(node, &at, hwnd)?.centre();
+        Mouse::new().click(&Point::new(x, y)).map_err(err)
     }
 
     fn hover(&self, node: &Node) -> Result<()> {
@@ -263,6 +265,8 @@ impl Driver for UiaDriver {
                 Key::ShiftF8 => "{shift}{F8}",
                 Key::AltLeft => "{alt}{left}",
                 Key::AltRight => "{alt}{right}",
+                Key::F10 => "{F10}",
+                Key::ShiftF10 => "{shift}{F10}",
             })
             .map_err(err)
     }
@@ -274,6 +278,15 @@ impl Driver for UiaDriver {
             .centre();
         self.to_foreground()?;
         Mouse::new().click(&Point::new(x, y)).map_err(err)
+    }
+
+    fn right_click(&self, node: &Node) -> Result<()> {
+        let (x, y) = node
+            .rect
+            .ok_or_else(|| format!("{:?} {:?} has no place on the screen", node.role, node.name))?
+            .centre();
+        self.to_foreground()?;
+        Mouse::new().right_click(&Point::new(x, y)).map_err(err)
     }
 
     fn type_text(&self, text: &str) -> Result<()> {
@@ -424,6 +437,38 @@ impl UiaDriver {
     fn hwnd(&self) -> Result<HWND> {
         Ok(self.window()?.get_native_window_handle().map_err(err)?.into())
     }
+
+    /// The element's place on the screen, once `Node::check_in_window` has found its centre in the window's client
+    /// area, where a press reaches the app.
+    fn check_in_window(&self, node: &Node, at: &UIElement, hwnd: HWND) -> Result<Rect> {
+        let r = at
+            .get_bounding_rectangle()
+            .map_err(|e| format!("{:?} {:?}: {e}", node.role, node.name))?;
+        let rect = Rect {
+            x: r.get_left(),
+            y: r.get_top(),
+            width: r.get_width(),
+            height: r.get_height(),
+        };
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        // SAFETY: each call writes to the one struct it is given, which lives across it
+        let mapped = unsafe {
+            GetClientRect(hwnd, &mut client).map_err(err)?;
+            ClientToScreen(hwnd, &mut origin).as_bool()
+        };
+        if !mapped {
+            return Err("the window's client area has no place on the screen".into());
+        }
+        let window = Rect {
+            x: origin.x,
+            y: origin.y,
+            width: client.right - client.left,
+            height: client.bottom - client.top,
+        };
+        node.check_in_window(rect, window)?;
+        Ok(rect)
+    }
 }
 
 /// The window's visible frame (`DWMWA_EXTENDED_FRAME_BOUNDS`, without the invisible resize border), and where its
@@ -471,6 +516,15 @@ fn screen_colour(at: POINT) -> Result<u32> {
     }
     // COLORREF is 0x00bbggrr
     Ok(((colour & 0xff) << 16) | (colour & 0xff00) | ((colour >> 16) & 0xff))
+}
+
+/// An element's role. AccessKit gives a dialog UI Automation's Window type, as Chromium does: one inside the window
+/// (`inside`) is a dialog.
+fn node_role(e: &UIElement, inside: bool) -> Result<Role> {
+    Ok(match role(e.get_control_type().map_err(err)?) {
+        Role::Window if inside => Role::Dialog,
+        r => r,
+    })
 }
 
 /// UI Automation's control types to the driver's roles.

@@ -15,6 +15,7 @@ paths:
 
 Grace is moving to Rust and GPUI ([ADR 0031](../../docs/decisions/0031-move-grace-to-rust-and-gpui.md)); the [migration guide](../../docs/specs/2026-11-08-gpui-migration.md) holds the phases, and the [parity checklist](../../docs/specs/2026-11-08-gpui-migration-parity.md) what each must prove. Until the cut-over the Electron app above ships, and GPUI Grace lives beside it in a Cargo workspace at the root: `crates/grace-core` (no GPUI, plain `cargo test`) and `crates/grace` (the app, built as `Grace.exe`).
 
+- Before changing behaviour, read the indexes [docs/specs/README.md](../../docs/specs/README.md) and [docs/decisions/README.md](../../docs/decisions/README.md), and open only the docs whose line matches.
 - A port is not a transcription (guide R3.6): where Rust or GPUI does better than the TypeScript, do it that way, keeping what people see, the data on disk and the Karate command line at parity. Record each such change in the phase plan's Redesigns table, in the PR that makes it. Tick a parity row in the PR that ports it. Only the owner accepts an `n/a` on a row someone using Grace would notice (R3.3).
 - A phase's issue closes only when all its work is done: every PR merged, every row ticked or handed on by its Proof text, its exit check passed.
 - Stock GPUI and GPUI Kit first: their public API and stock behaviour. A new patch or a replaced widget states its reason in the PR and in the Redesigns table. Drop a patch as soon as upstream has the fix.
@@ -32,10 +33,10 @@ Grace is moving to Rust and GPUI ([ADR 0031](../../docs/decisions/0031-move-grac
 - Through AT-SPI, AccessKit's `Application` role reads as `Embedded`, and a node answers `GetRole` but not `GetRoleName`. Nor can it read the text in a GPUI Kit `Input` (a combo box or spin button): on Linux an e2e test checks what the box did, and `App::wait_for_text` reads the text only on Windows.
 - The bench reads GPUI Grace through `grace::probe`: with `GRACE_PROBE` set it prints `PROBE <name> <unix ms>` on stderr (`bench/gpui.mjs`). It is in the release build, the one the bench measures, and costs one look at the environment when off. A new probe goes through `probe::mark`, never its own `eprintln!`.
 - Idle ([ADR 0030](../../docs/decisions/0030-no-wake-ups-while-hidden-and-an-idle-cpu-budget.md)): no timer, `cx.spawn` loop or `with_animation` that runs while no run is going. An animation runs only while its state lasts (a running test's mark), and not with reduced motion.
-- End-to-end tests before a PR is ready: run those of the app the PR changes (`sh scripts/e2e-gpui.sh` for `crates/`). Small: the spec files of the touched area. Feature and Project: the whole suite once, and paste its summary in the PR. CI runs no e2e on PRs into `develop`; PRs into `main` run it on CI once ready.
+- End-to-end tests before a PR is ready: run those of the app the PR changes (`sh scripts/e2e-gpui.sh` for GPUI Grace). Small: the spec files of the touched area. Feature and Project: the whole suite once, and paste its summary in the PR. CI runs no e2e on PRs into `develop`; PRs into `main` run it on CI once ready.
 - A PR that changes what the app shows carries before and after screenshots (a Small PR only when the look changes). They live on the never-merged branch `feature/pr-screenshots`, as `pr-<N>/<name>-before.png` and `-after.png`, linked by `https://raw.githubusercontent.com/hpagniez/grace/<sha>/...`. Take GPUI Grace's on Linux under Xvfb, or on [the owner's machine](../../docs/process/owner-machine.md) with his go.
 - A PR that adds a dependency states its size.
-- A PR that changes `crates/` gets a Windows run by hand before it merges (`gh workflow run test.yml --ref <branch>`). `merge-when-green` does not wait for it, and a new dispatch cancels the one before: add the label only once the run is green.
+- A PR whose `gpui` area is true (`cargo xtask scope origin/develop` says; not one that changes only `crates/xtask`) gets a Windows run by hand before it merges (`gh workflow run test.yml --ref <branch>`). `merge-when-green` does not wait for it, and a new dispatch cancels the one before: add the label only once the run is green.
 
 ## Commands
 
@@ -44,7 +45,7 @@ Grace is moving to Rust and GPUI ([ADR 0031](../../docs/decisions/0031-move-grac
 | `cargo run -p grace` | Run GPUI Grace, the port in `crates/` |
 | `cargo test --workspace` | GPUI Grace's tests: `grace-core` and the headless views |
 | `npm run package:gpui` | Build GPUI Grace in release and lay it out as the release zip (ADR 0019) in `out/gpui/`; Windows, after `npm run vendor`. Not released until phase P5 |
-| `npm run bench:gpui` | The bench on GPUI Grace: size, start, idle and `idle.wakeups.minimised` (no Playwright). `-- --a <exe>` compares it with another build, such as Electron Grace's |
+| `npm run bench:gpui` | The bench on GPUI Grace: size, start, idle and `idle.wakeups.minimised` (no Playwright). `-- --a <exe>` compares it with another build, such as Electron Grace's; `-- --watch` takes the idle measures with the 2,000-test project open and watch mode on, in place of the home screen |
 | `npm run cargo:bump` | Move GPUI Grace to the newest `gpui-pre`, GPUI Kit and Rust, the Windows patches rebased, then `cargo update` (ADR 0032); prints what moved. `cargo-updates` runs it weekly |
 | `sh scripts/e2e-gpui.sh` | GPUI Grace's end-to-end tests through the accessibility tree (`crates/grace-e2e`); on Linux it starts Xvfb and AT-SPI itself |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo fmt --all` | GPUI Grace's lint and format |
