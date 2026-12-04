@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 284
 summary: "GPUI phase 5 in eleven slices: the updater in grace-core on WinHTTP and the same switch.ps1, its views, the Rust exe in the release zip, the update by hand"
 ---

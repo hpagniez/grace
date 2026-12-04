@@ -4,12 +4,9 @@
 
 ## Approved
 
+- 2026-12-04 [Plan: GPUI migration, phase P5 in-app updates and the release build](2026-12-04-gpui-p5-updates-release.md) #284: GPUI phase 5 in eleven slices: the updater in grace-core on WinHTTP and the same switch.ps1, its views, the Rust exe in the release zip, the update by hand
 - 2026-11-25 [Plan: GPUI migration, phase P4 project setup, watch and the step debugger](2026-11-25-gpui-p4-setup-watch-debugger.md) #283: GPUI phase 4 in eleven slices: pom defaults, libraries, Build, the sub-folder offer, watch mode and the step debugger on the unchanged listener jar
 - 2026-11-12 [Plan: GPUI migration, phase P3 panels](2026-11-12-gpui-p3-panels.md) #282: GPUI phase 3: the History and HTTP tabs and detail views in GPUI: HTTP inspector, run history, trends, flaky proof, report export, grouped failures
-
-## Draft
-
-- 2026-12-04 [Plan: GPUI migration, phase P5 in-app updates and the release build](2026-12-04-gpui-p5-updates-release.md) #284: GPUI phase 5 in eleven slices: the updater in grace-core on WinHTTP and the same switch.ps1, its views, the Rust exe in the release zip, the update by hand
 
 ## Built
 
