@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, Task};
 use grace_core::model::env::{ImportResult, PropertiesEdit};
-use grace_core::model::events::AppEvent;
+use grace_core::model::events::{AppEvent, DebugCommand, FileStep};
 use grace_core::model::tags::FilterState;
-use grace_core::runner::Runner;
+use grace_core::runner::{Runner, RunnerOptions};
 use grace_core::state::AppState;
 
 use crate::seams::Seams;
@@ -24,6 +24,8 @@ pub trait Backend: Send + Sync + 'static {
     /// Opens a folder the person picked; true if it is now the open project.
     fn open(&self, root: &str) -> std::io::Result<bool>;
     fn open_recent(&self, root: &str) -> std::io::Result<()>;
+    /// Opens a folder the empty tree offered, relative to the open project (SO-07).
+    fn open_subfolder(&self, folder: &str) -> std::io::Result<()>;
     fn remove_recent(&self, root: &str);
     /// Checks the saved recent folders and sends them.
     fn send_recent(&self);
@@ -34,8 +36,16 @@ pub trait Backend: Send + Sync + 'static {
     fn replay(&self) -> Vec<AppEvent>;
     /// Lists the open project's tests again.
     fn refresh(&self) -> std::io::Result<()>;
+    /// Turns watch mode on or off; the runner sends the choice in force.
+    fn set_watch(&self, on: bool);
+    /// Builds the open project's Java code with its own build tool, then lists the tests again.
+    fn build(&self) -> std::io::Result<()>;
     /// Runs the tests under a node: the tree's root for Run all.
     fn run(&self, key: &str) -> std::io::Result<()>;
+    /// Runs the tests under a node with the step debugger (step debugger R2).
+    fn debug(&self, key: &str) -> std::io::Result<()>;
+    /// Pause, continue or step in the debug run going on; nothing with none.
+    fn debug_command(&self, command: DebugCommand);
     /// Runs a listed run again on its environment and filter (RH-06).
     fn rerun(&self, id: &str) -> std::io::Result<()>;
     /// Runs again the tests that failed in a listed run.
@@ -59,6 +69,10 @@ pub trait Backend: Send + Sync + 'static {
     fn export_source(&self, id: &str) -> Option<grace_core::runner::ExportSource>;
     /// A tree path or an absolute path as a file of the open project that Open in VS Code may open (OE-05, OE-06).
     fn editor_file(&self, file: &str) -> Option<PathBuf>;
+    /// A test's steps as its feature file has them, before any run (step debugger R4.1).
+    fn steps(&self, key: &str) -> Option<Vec<FileStep>>;
+    /// Adds or removes a breakpoint; the runner sends the whole set back.
+    fn toggle_breakpoint(&self, file: &str, line: u32);
     /// The trend of the node `key` (the whole tree when None) over the stored runs of the environment picked now.
     fn trend(&self, key: Option<&str>) -> Vec<grace_core::model::trends::TrendPoint>;
 }
@@ -69,6 +83,9 @@ impl Backend for Runner {
     }
     fn open_recent(&self, root: &str) -> std::io::Result<()> {
         Runner::open_recent(self, root)
+    }
+    fn open_subfolder(&self, folder: &str) -> std::io::Result<()> {
+        Runner::open_subfolder(self, folder)
     }
     fn remove_recent(&self, root: &str) {
         Runner::remove_recent(self, root)
@@ -88,8 +105,20 @@ impl Backend for Runner {
     fn refresh(&self) -> std::io::Result<()> {
         Runner::refresh(self)
     }
+    fn set_watch(&self, on: bool) {
+        Runner::set_watch(self, on)
+    }
+    fn build(&self) -> std::io::Result<()> {
+        Runner::build(self)
+    }
     fn run(&self, key: &str) -> std::io::Result<()> {
         Runner::run(self, key)
+    }
+    fn debug(&self, key: &str) -> std::io::Result<()> {
+        Runner::debug(self, key)
+    }
+    fn debug_command(&self, command: DebugCommand) {
+        Runner::debug_command(self, command)
     }
     fn rerun(&self, id: &str) -> std::io::Result<()> {
         Runner::rerun(self, id)
@@ -126,6 +155,12 @@ impl Backend for Runner {
     }
     fn editor_file(&self, file: &str) -> Option<PathBuf> {
         Runner::editor_file(self, file)
+    }
+    fn steps(&self, key: &str) -> Option<Vec<FileStep>> {
+        Runner::steps(self, key)
+    }
+    fn toggle_breakpoint(&self, file: &str, line: u32) {
+        Runner::toggle_breakpoint(self, file, line)
     }
     fn trend(&self, key: Option<&str>) -> Vec<grace_core::model::trends::TrendPoint> {
         Runner::trend(self, key)
@@ -182,6 +217,10 @@ impl Grace {
                 let applied = this.update(cx, |grace, cx| {
                     for e in &batch {
                         grace.state_mut().reduce(e);
+                        // the runner sends it once the watcher is on: `bench/gpui.mjs` waits for it under `--watch`
+                        if matches!(e, AppEvent::Watch { on: true }) {
+                            crate::probe::mark("watch_on");
+                        }
                     }
                     cx.notify();
                 });
@@ -194,6 +233,9 @@ impl Grace {
                 cx.background_executor().timer(crate::spin::until_next_step_now()).await;
             }
         });
+        // while a debug run waits, no mark turns (step debugger R7.2); this runs before any view draws the new state
+        cx.observe_self(|grace, cx| crate::spin::hold(grace.state.paused.is_some(), cx))
+            .detach();
         let (_, order) = async_channel::bounded(1);
         Self {
             state: Rc::new(AppState::new()),
@@ -318,6 +360,11 @@ impl Grace {
         self.background(cx, Order::Start, move |b| b.open_recent(&root));
     }
 
+    /// The empty tree's "Open <folder>/" (sub-folder offer R4).
+    pub fn open_subfolder(&mut self, folder: String, cx: &mut Context<Self>) {
+        self.background(cx, Order::Start, move |b| b.open_subfolder(&folder));
+    }
+
     pub fn remove_recent(&mut self, root: String, cx: &mut Context<Self>) {
         self.background(cx, Order::End, move |b| {
             b.remove_recent(&root);
@@ -343,6 +390,19 @@ impl Grace {
     /// Refresh: lists the tests again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.background(cx, Order::Start, |b| b.refresh());
+    }
+
+    /// The toolbar's Watch toggle (watch mode R1). Allowed during a run.
+    pub fn set_watch(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.background(cx, Order::End, move |b| {
+            b.set_watch(on);
+            Ok(())
+        });
+    }
+
+    /// The notice's Build button: builds the project's Java code (build from the notice R1).
+    pub fn build(&mut self, cx: &mut Context<Self>) {
+        self.background(cx, Order::Start, |b| b.build());
     }
 
     /// Run all: every test of the tree, whatever the filter hides (the runner applies the filter).
@@ -384,9 +444,29 @@ impl Grace {
         self.background(cx, Order::Start, move |b| b.run(&key));
     }
 
+    /// A debug run of the tests under a row of the tree (the row's Debug button, Ctrl+Shift+Enter).
+    pub fn debug(&mut self, key: String, cx: &mut Context<Self>) {
+        self.background(cx, Order::Start, move |b| b.debug(&key));
+    }
+
+    /// Pause, Continue, Step over or Step into. Sent in turn behind the calls made before it, which are all quick
+    /// during a run, so a breakpoint toggled before Continue is in force, and two presses stay in order.
+    pub fn debug_command(&mut self, command: DebugCommand, cx: &mut Context<Self>) {
+        self.background(cx, Order::End, move |b| {
+            b.debug_command(command);
+            Ok(())
+        });
+    }
+
     /// The tree's selection, which the details pane shows.
     pub fn select(&mut self, key: &str, cx: &mut Context<Self>) {
         self.state_mut().select(key);
+        cx.notify();
+    }
+
+    /// Selects a test the tree may not show: the tree opens the rows above it and scrolls to it (#229 R4.3).
+    pub fn reveal(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.state_mut().reveal(key);
         cx.notify();
     }
 
@@ -486,6 +566,20 @@ impl Grace {
         .detach();
     }
 
+    /// A test's steps as its feature file has them, read off the UI thread (step debugger R4.1).
+    pub fn steps(&self, key: String, cx: &mut Context<Self>) -> gpui::Task<Option<Vec<FileStep>>> {
+        let backend = Arc::clone(&self.backend);
+        cx.background_spawn(async move { backend.steps(&key) })
+    }
+
+    /// A step's breakpoint toggle. The window never edits the set itself: the runner sends it back.
+    pub fn toggle_breakpoint(&mut self, file: String, line: u32, cx: &mut Context<Self>) {
+        self.background(cx, Order::End, move |b| {
+            b.toggle_breakpoint(&file, line);
+            Ok(())
+        });
+    }
+
     /// The trend of the node `key` (the whole tree when None) over the stored runs, read from disk off the UI thread
     /// (trends R5.4): the strip of the History tab asks it.
     pub fn trend(
@@ -581,14 +675,17 @@ pub fn new_app(
     cx: &mut App,
 ) -> Entity<Grace> {
     let (tx, rx) = events();
-    let runner = Runner::new(
+    let mut options = RunnerOptions::new(
         data_dir.clone(),
         vendor,
         Arc::new(grace_core::secrets::os_secret_box()),
-        move |e| {
+        Arc::new(move |e| {
             let _ = tx.try_send(e); // unbounded: fails only once the window is gone
-        },
+        }),
     );
+    // an end-to-end test runs only the wrapper it wrote, never the machine's Maven or Gradle (find-build-tools, Tests)
+    options.lookup_env = cfg!(feature = "e2e").then(Vec::new);
+    let runner = Runner::with_options(options);
     cx.new(|cx| Grace::new(Arc::new(runner), seams, data_dir, rx, cx))
 }
 
@@ -613,6 +710,10 @@ pub mod fake {
         pub export_dir: Mutex<Option<PathBuf>>,
         /// What `trend` answers for a key, the whole tree being `None`; an empty trend for a key not set.
         pub trends: Mutex<std::collections::HashMap<Option<String>, Vec<grace_core::model::trends::TrendPoint>>>,
+        /// What `steps` answers for a test; none for a key not set, as for a file that cannot be read.
+        pub steps: Mutex<std::collections::HashMap<String, Vec<FileStep>>>,
+        /// The tests `steps` was asked for, apart from `calls`: Details asks as it shows a test.
+        pub steps_asked: Mutex<Vec<String>>,
     }
 
     impl FakeBackend {
@@ -636,6 +737,10 @@ pub mod fake {
             self.record(format!("open_recent {root}"));
             Ok(())
         }
+        fn open_subfolder(&self, folder: &str) -> std::io::Result<()> {
+            self.record(format!("open_subfolder {folder}"));
+            Ok(())
+        }
         fn remove_recent(&self, root: &str) {
             self.record(format!("remove_recent {root}"));
         }
@@ -652,13 +757,27 @@ pub mod fake {
             self.record("replay".into());
             vec![AppEvent::Opening { root: None }, AppEvent::Busy { busy: false }]
         }
+        fn set_watch(&self, on: bool) {
+            self.record(format!("set_watch {on}"));
+        }
         fn refresh(&self) -> std::io::Result<()> {
             self.record("refresh".into());
+            Ok(())
+        }
+        fn build(&self) -> std::io::Result<()> {
+            self.record("build".into());
             Ok(())
         }
         fn run(&self, key: &str) -> std::io::Result<()> {
             self.record(format!("run {key}"));
             Ok(())
+        }
+        fn debug(&self, key: &str) -> std::io::Result<()> {
+            self.record(format!("debug {key}"));
+            Ok(())
+        }
+        fn debug_command(&self, command: DebugCommand) {
+            self.record(format!("debug_command {command:?}"));
         }
         fn rerun(&self, id: &str) -> std::io::Result<()> {
             self.record(format!("rerun {id}"));
@@ -712,6 +831,13 @@ pub mod fake {
         fn editor_file(&self, file: &str) -> Option<PathBuf> {
             self.record(format!("editor_file {file}"));
             (!self.refuse_editor.load(std::sync::atomic::Ordering::SeqCst)).then(|| PathBuf::from(file))
+        }
+        fn steps(&self, key: &str) -> Option<Vec<FileStep>> {
+            self.steps_asked.lock().unwrap().push(key.into());
+            self.steps.lock().unwrap().get(key).cloned()
+        }
+        fn toggle_breakpoint(&self, file: &str, line: u32) {
+            self.record(format!("toggle_breakpoint {file} {line}"));
         }
         fn trend(&self, key: Option<&str>) -> Vec<grace_core::model::trends::TrendPoint> {
             self.asked

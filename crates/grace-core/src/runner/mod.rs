@@ -4,16 +4,21 @@
 //!
 //! # Threads
 //!
-//! A `Runner` is a cheap handle (`Clone`, `Send`, `Sync`). Its methods block: `open`, `refresh`, `set_env`, `run`,
-//! `rerun` and `rerun_failed` for as long as their dry run and run take, on the thread that calls them, which is never
-//! GPUI's main thread (P2 calls them from a background task or a thread of its own). While one of them works, the
-//! runner is busy: any other of them, and every change that a run would see, is refused with "A run is already in
-//! progress", as in Electron Grace; `cancel`, `replay`, `current` and the other reads answer at once from any thread.
-//! Nothing of the runner runs or wakes while it is idle (ADR 0030): a run's thread reads its events file every 100 ms
-//! only while Java runs.
+//! A `Runner` is a cheap handle (`Clone`, `Send`, `Sync`). Its methods block: `open`, `refresh`, `build`, `set_env`,
+//! `run`, `rerun` and `rerun_failed` for as long as their build tool, dry run and run take, on the thread that calls
+//! them, which is never GPUI's main thread (P2 calls them from a background task or a thread of its own). While one of
+//! them works, the runner is busy: any other of them, and every change that a run would see, is refused with "A run is
+//! already in progress", as in Electron Grace; `cancel`, `replay`, `current` and the other reads answer at once from
+//! any thread. Nothing of the runner runs or wakes while it is idle (ADR 0030): a run's thread reads its events file
+//! every 100 ms only while Java runs, and watch mode's threads sleep in the OS until a file changes.
 //!
-//! `emit` is called on the thread that does the work (a run's events on the run's caller, the recent list on a short
-//! thread of its own), never under one of the runner's locks: it may call `cancel`, as a test of Electron Grace's
+//! The watcher's callbacks run on its own thread, which closing it waits for, so they only post: the saves go in
+//! `waiting` and a short-lived thread runs them once the runner is idle, and another takes the locks after an error.
+//! Locks are taken in the order `watcher`, `state`, then `waiting`, `ctl` or `debug`, and a watcher is closed under
+//! `watcher` alone. The debug session's own lock comes after `debug`, and its callbacks take none of the runner's.
+//!
+//! `emit` is called on the thread that does the work (a run's events on the run's caller, the recent list and watch
+//! mode's own on short threads of their own), never under one of the runner's locks: it may call `cancel`, as a test of Electron Grace's
 //! does. It should only queue the event (`batch::batched`) and return.
 //!
 //! # Where this differs from a line-for-line port
@@ -26,58 +31,63 @@
 //!   between, in place of a readline callback and a `setInterval`: one thread emits a run's events, in order.
 //! - Errors are `io::Result`s where the TypeScript threw; P2 shows them as notices, as `main.ts`'s `handle` did.
 //! - The window's untyped requests (`setThreads(n: unknown)`) keep their checks where the type allows them.
-//! - Phase P4's parts are seams or left out: the libraries, the test code notice, pom.xml's environment and the
-//!   sub-folder offer are `ProjectSetup`'s methods (`NoSetup` until then); watch mode, the step debugger, Build and the
-//!   editor's files are left out, each place they act marked `P4`. The events stay those of a project that has none of
-//!   them: `watch` (as saved), `breakpoints` (empty), no `listing`.
+//! - A debug run's thread waits on one channel for Java's lines, the listener's pauses and the commands that resume it:
+//!   with a deadline only while Java runs, with none while paused (step debugger R2.4, ADR 0030). A command from the
+//!   window and the socket's end both go through `debug`'s `paused` flag, so a pause is resumed once
+//!   (`Inner::debug_command`).
 mod run;
 mod setup;
 #[cfg(test)]
 mod tests;
 
-pub use setup::{JavaCode, NoSetup, PomStart, ProjectSetup, pom_start};
+pub use setup::{PomStart, pom_start};
 
 use crate::flaky::find_flaky;
 use crate::history::{self, ListedRun, clear_history, list_runs, read_run_record};
-#[cfg(test)]
-use crate::karate::command::Env;
 use crate::karate::command::{
-    BuildArgs, OUT_OF_MEMORY, ProjectLayout, absolute, build_args, child_env, detect_layout, extension_jars, locate,
-    out_of_memory, tag_args,
+    BuildArgs, DebugArgs, Env, OUT_OF_MEMORY, ProjectLayout, absolute, build_args, child_env, detect_layout,
+    extension_jars, locate, out_of_memory, tag_args,
 };
+use crate::karate::compiled;
+use crate::karate::debug::DebugSession;
 use crate::karate::environments::{feature_tag_envs, overlay_envs};
 use crate::karate::events::read_all_events;
-use crate::karate::process::{KarateProcess, SpawnOptions, spawn_karate};
-use crate::karate::tree::{build_tree, leaf_keys, parse_ref_id, row_lines};
+use crate::karate::libraries::{self, Goal, KeptLibraries, ToolEnv, ToolStart};
+use crate::karate::process::{Exit, KarateProcess, SpawnOptions, spawn_karate};
+use crate::karate::steps::file_steps;
+use crate::karate::subfolders::karate_folders;
+use crate::karate::tree::{build_tree, find_node, leaf_keys, parent_of, parse_ref_id, row_lines};
 use crate::model::env::{
     EnvView, PlainRow, PropertiesEdit, PropertyListsView, RowEdit, RowView, SecretRowView, SecretState, edit_errors,
     property_value_error, sorted_unique, valid_env_name,
 };
-use crate::model::events::{AppEvent, Breakpoint, Project};
+use crate::model::events::{AppEvent, Breakpoint, BuildTool, DebugCommand, FileStep, Project};
 use crate::model::history::{HistoryEntry, to_entry};
 use crate::model::js;
 use crate::model::tags::{FilterState, no_filter, project_tags, prune_filter};
 use crate::model::threads::{THREADS_ERROR, parse_threads};
 use crate::model::trends::TrendPoint;
-use crate::model::{NodeKind, TestNode};
+use crate::model::{Layout, NodeKind, TestNode};
 use crate::recent::RecentSender;
 use crate::secrets::SecretBox;
 use crate::settings::{
     EnvSettings, SavedControls, StoredLists, StoredRow, StoredValue, forget_last_project, load_project_env,
     load_project_filter, load_project_threads, load_project_watch, load_recent_projects, remove_recent_project,
     save_opened_project, save_project_env, save_project_filter, save_project_properties, save_project_threads,
-    saved_controls, skipped_properties,
+    save_project_watch, saved_controls, skipped_properties,
 };
 use crate::trends::find_trend;
 use crate::vendor::VendorPaths;
+use crate::watch::{QUIET, Watcher, watch_features};
 use indexmap::IndexMap;
 use run::{OldNode, RunTarget};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -127,6 +137,14 @@ fn join_notices<S: AsRef<str>>(said: &[S]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The `listing` event of a build tool running for `goal`; `None` once it is done.
+fn listing_event(tool: Option<BuildTool>, goal: Goal) -> AppEvent {
+    AppEvent::Listing {
+        tool,
+        build: tool.is_some() && goal == Goal::Build,
+    }
 }
 
 /// The text of a path, as Grace keeps project folders: a JSON string.
@@ -181,11 +199,15 @@ struct State {
     overlays: Vec<String>,
     tag_envs: Vec<String>,
     phase: Phase,
+    /// The build tool running, and whether it lists the project's libraries or builds its Java code.
+    listing: Option<(BuildTool, Goal)>,
     report: Option<PathBuf>,
-    /// The open project's breakpoints, in memory only (step debugger R3.1); always empty until P4 ports the debugger.
+    /// The open project's breakpoints, in memory only (step debugger R3.1).
     breakpoints: Vec<Breakpoint>,
-    /// Watch mode as saved for the open project (watch mode R1); the watcher itself ports in P4.
+    /// Whether watch mode is on for the open project (watch mode R1).
     watching: bool,
+    /// Operations that have ended and not yet said so: a watch run waits for them, so its `busy` comes after theirs.
+    settling: u32,
 }
 
 impl State {
@@ -200,9 +222,11 @@ impl State {
             overlays: Vec::new(),
             tag_envs: Vec::new(),
             phase: Phase::Idle,
+            listing: None,
             report: None,
             breakpoints: Vec::new(),
             watching: false,
+            settling: 0,
         }
     }
 
@@ -250,6 +274,23 @@ enum Discovery {
     Found(Option<Arc<TestNode>>),
 }
 
+/// Watch mode's watcher (watch mode R2).
+struct Armed {
+    /// Tells a late error of this watcher from those of one that took its place.
+    id: u64,
+    roots: Vec<PathBuf>,
+    /// Closed when dropped.
+    _watcher: Watcher,
+}
+
+/// The debug run going on: its session, whether it is paused, and the way to its thread.
+struct DebugRun {
+    session: Arc<DebugSession>,
+    /// Set by the run's thread as it sends `debugPaused`; cleared by the one command or socket end that resumes it.
+    paused: bool,
+    to_run: mpsc::Sender<run::Msg>,
+}
+
 /// The folder and proposed zip name of a run's report (export spec R2.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportSource {
@@ -267,8 +308,8 @@ pub struct RunnerOptions {
     pub fingerprint: Option<Walk>,
     /// Where `~/.karate/ext` is; `None` is the person's home folder. A test seam.
     pub home: Option<PathBuf>,
-    /// Phase P4's parts; `NoSetup` until then.
-    pub setup: Arc<dyn ProjectSetup>,
+    /// The variables Maven and Gradle are looked for with (find-build-tools R1); `None` is Grace's own. A test seam.
+    pub lookup_env: Option<Env>,
 }
 
 impl RunnerOptions {
@@ -280,7 +321,7 @@ impl RunnerOptions {
             emit,
             fingerprint: None,
             home: None,
-            setup: Arc::new(NoSetup),
+            lookup_env: None,
         }
     }
 }
@@ -307,13 +348,23 @@ struct Inner {
     emit: Emit,
     walk: Walk,
     home: PathBuf,
-    setup: Arc<dyn ProjectSetup>,
+    lookup_env: Option<Env>,
     pid_file: PathBuf,
     recent: Arc<RecentSender<LoadRecent, EmitRecent>>,
     state: Mutex<State>,
+    /// The watcher, None while nothing is watched.
+    watcher: Mutex<Option<Armed>>,
+    /// The id of the next watcher.
+    watchers: AtomicU64,
+    /// Saved features waiting for the runner to be idle (R4.1).
+    waiting: Mutex<BTreeSet<PathBuf>>,
+    /// This runner, for the watcher's callbacks and the threads they start; weak, as the watcher is its own.
+    this: Weak<Inner>,
     /// Signalled when the phase goes back to idle, for `dispose`.
     idle: Condvar,
     ctl: Mutex<Control>,
+    /// The debug run, while one goes on.
+    debug: Mutex<Option<DebugRun>>,
     /// The environment Java's is made from; None is Grace's own. Tests set it, never `std::env::set_var`.
     #[cfg(test)]
     parent_env: Mutex<Option<Env>>,
@@ -330,7 +381,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Runner {
-    /// The app's runner: the project fingerprint of `fingerprint.rs`, `~/.karate/ext` in the person's home, no P4 setup.
+    /// The app's runner: the project fingerprint of `fingerprint.rs` and `~/.karate/ext` in the person's home.
     pub fn new(
         data_dir: impl Into<PathBuf>,
         vendor: VendorPaths,
@@ -349,7 +400,7 @@ impl Runner {
             let emit = Arc::clone(&o.emit);
             Box::new(move |e| emit(e))
         };
-        Self(Arc::new(Inner {
+        Self(Arc::new_cyclic(|this| Inner {
             pid_file: o.data_dir.join("running.pid"),
             data_dir: o.data_dir,
             vendor: o.vendor,
@@ -359,11 +410,16 @@ impl Runner {
                 .fingerprint
                 .unwrap_or_else(|| Arc::new(crate::fingerprint::project_fingerprint)),
             home: o.home.or_else(std::env::home_dir).unwrap_or_default(),
-            setup: o.setup,
+            lookup_env: o.lookup_env,
             recent: Arc::new(RecentSender::new(load, emit_recent)),
             state: Mutex::new(State::new()),
+            watcher: Mutex::new(None),
+            watchers: AtomicU64::new(0),
+            waiting: Mutex::default(),
+            this: this.clone(),
             idle: Condvar::new(),
             ctl: Mutex::new(Control::default()),
+            debug: Mutex::new(None),
             #[cfg(test)]
             parent_env: Mutex::new(None),
             #[cfg(test)]
@@ -382,6 +438,12 @@ impl Runner {
         self.0.open_recent(root)
     }
 
+    /// Opens a folder the last tree offered, as the folder dialog would (sub-folder offer R4); refused if it was not
+    /// offered.
+    pub fn open_subfolder(&self, folder: &str) -> io::Result<()> {
+        self.0.open_subfolder(folder)
+    }
+
     /// Drops a folder of the recent list; refused if not listed. Allowed while busy: it touches only settings.json.
     pub fn remove_recent(&self, root: &str) {
         self.0.remove_recent(root);
@@ -397,6 +459,12 @@ impl Runner {
     /// busy.
     pub fn close(&self) {
         self.0.close();
+    }
+
+    /// Build from the notice: compiles the project's test code with its own build tool, then refreshes
+    /// (docs/specs/2026-11-04-build-from-notice.md R2–R5). Nothing with no project or a standalone one.
+    pub fn build(&self) -> io::Result<()> {
+        self.0.build()
     }
 
     /// Discovers the open project again; nothing with no project.
@@ -417,6 +485,13 @@ impl Runner {
         self.0.set_filter(f);
     }
 
+    /// Turns watch mode on or off (watch mode R1): also during a run, as it touches only the watcher and
+    /// `settings.json`. Refused while a project is being opened (the choice in force is re-sent); ignored with no
+    /// project. Applied even if it cannot be saved, as the thread count is.
+    pub fn set_watch(&self, on: bool) {
+        self.0.set_watch(on);
+    }
+
     /// Refused while busy or for anything but a whole number from 1 to 32 (the count in force is re-sent); ignored
     /// with no project. Applied even if it cannot be saved, as the filter is. Takes the window's value as it comes
     /// (`threads.ts` checks a JSON value).
@@ -433,7 +508,28 @@ impl Runner {
 
     /// Runs the node `key` of the tree, after a discovery that finds it again.
     pub fn run(&self, key: &str) -> io::Result<()> {
-        self.0.run(key)
+        self.0.run(key, false)
+    }
+
+    /// A run of `key` on one thread with the step debugger's listener (step debugger R2): it pauses on the
+    /// breakpoints, sends `debugPaused`, and waits for `debug_command` with no deadline.
+    pub fn debug(&self, key: &str) -> io::Result<()> {
+        self.0.run(key, true)
+    }
+
+    /// Pause asks the listener to stop before the next step; the others resume a paused debug run, with
+    /// `debugResumed`. Ignored without a debug run, and a resume without a pause.
+    pub fn debug_command(&self, c: DebugCommand) {
+        self.0.debug_command(c);
+    }
+
+    /// Closes the debug run's session as a broken socket would.
+    #[cfg(test)]
+    pub(crate) fn close_debug_session(&self) {
+        let session = lock(&self.0.debug).as_ref().map(|d| Arc::clone(&d.session));
+        if let Some(s) = session {
+            s.close();
+        }
     }
 
     /// Re-run (R5): the run's selection on its environment and filter; a Re-run failed run's tests, all of them.
@@ -467,6 +563,18 @@ impl Runner {
             locate(&detect_layout(root).bases, file)
         };
         crate::editor::project_file(root, &abs)
+    }
+
+    /// A scenario's or row's steps as its feature file has them (step debugger R4.1); None for any other node or an
+    /// unreadable file. Reads the file.
+    pub fn steps(&self, key: &str) -> Option<Vec<FileStep>> {
+        self.0.steps(key)
+    }
+
+    /// Adds or removes a breakpoint on a line of a feature of the tree (step debugger R3), and sends the whole set.
+    /// Allowed while busy.
+    pub fn toggle_breakpoint(&self, file: &str, line: u32) {
+        self.0.toggle_breakpoint(file, line);
     }
 
     /// The report of a listed run of the open project (R4); None if it has none. Never takes a path.
@@ -544,6 +652,8 @@ struct SpawnPlan<'a> {
     threads: u32,
     /// Set on Java's environment; none for a dry run.
     vars: &'a [PlainRow],
+    /// A debug run's listener and socket.
+    debug: Option<DebugArgs<'a>>,
 }
 
 /// The properties of a run with secrets decrypted, and the secret values to mask.
@@ -604,19 +714,183 @@ impl Inner {
             // under the state lock, which `cancel` takes first: a cancel of this operation cannot come before it
             self.ctl().cancelled = false;
         }
+        self.operate(work).map(Some)
+    }
+
+    /// The operation its caller has made the runner busy with: `busy` events around `work`, then the saves waiting.
+    fn operate<T>(&self, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         self.emit(AppEvent::Busy { busy: true });
         // idle again however `work` ends, a panic included
         struct Idle<'a>(&'a Inner);
         impl Drop for Idle<'_> {
             fn drop(&mut self) {
-                self.0.state().phase = Phase::Idle;
+                {
+                    let mut s = self.0.state();
+                    s.phase = Phase::Idle;
+                    s.settling += 1;
+                }
                 self.0.idle.notify_all();
                 self.0.emit(AppEvent::Busy { busy: false });
-                // drain(): watch mode's saves waiting, P4
+                self.0.state().settling -= 1;
+                self.0.drain_later();
             }
         }
         let _idle = Idle(self);
-        work().map(Some)
+        work()
+    }
+
+    fn set_watch(&self, on: bool) {
+        let root = {
+            let mut s = self.state();
+            if s.opening().is_some() {
+                drop(s);
+                self.notice(BUSY);
+                self.send_watch();
+                return;
+            }
+            let Some(project) = &s.project else {
+                return;
+            };
+            let root = project.root.clone();
+            s.watching = on;
+            root
+        };
+        if let Err(e) = save_project_watch(&self.data_dir, &root, on) {
+            self.notice(format!("Watch mode could not be saved: {e}"));
+        }
+        self.arm();
+        self.send_watch();
+    }
+
+    /// Watches the open project's feature roots while watch mode is on, keeping a watcher already on the same roots;
+    /// stops watching and drops the saves waiting otherwise (R1.5, R2). A watcher that cannot start turns watch mode
+    /// off in memory only, so the next open tries again (R2.5).
+    fn arm(&self) {
+        let failed = {
+            let mut slot = lock(&self.watcher);
+            let root = {
+                let s = self.state();
+                s.project.as_ref().filter(|_| s.watching).map(|p| p.root.clone())
+            };
+            let Some(root) = root.filter(|_| !self.disposing()) else {
+                self.disarm(&mut slot);
+                return;
+            };
+            let roots = detect_layout(Path::new(&root)).feature_roots;
+            if slot.as_ref().is_some_and(|armed| armed.roots == roots) {
+                return;
+            }
+            *slot = None; // closed before the next one starts; the saves waiting are kept
+            if roots.is_empty() {
+                return;
+            }
+            match self.watch_roots(roots) {
+                Ok(armed) => {
+                    *slot = Some(armed);
+                    return;
+                }
+                Err(e) => {
+                    self.state().watching = false;
+                    self.disarm(&mut slot);
+                    e
+                }
+            }
+        };
+        self.say_watch_stopped(&failed.to_string());
+    }
+
+    fn watch_roots(&self, roots: Vec<PathBuf>) -> io::Result<Armed> {
+        let id = self.watchers.fetch_add(1, Ordering::Relaxed);
+        let (saved, failed) = (self.this.clone(), self.this.clone());
+        let watcher = watch_features(
+            &roots,
+            move |files| {
+                if let Some(runner) = saved.upgrade() {
+                    runner.saved(files);
+                }
+            },
+            move |reason| {
+                // no thread: watch mode stays shown as on over a watcher that says nothing more
+                let _ = thread::Builder::new().name("grace-watch-error".into()).spawn(move || {
+                    if let Some(runner) = failed.upgrade() {
+                        runner.watch_failed(id, &reason);
+                    }
+                });
+            },
+            QUIET,
+        )?;
+        Ok(Armed {
+            id,
+            roots,
+            _watcher: watcher,
+        })
+    }
+
+    /// Closes the watcher and drops the saves waiting, in that order: none can come after.
+    fn disarm(&self, slot: &mut Option<Armed>) {
+        *slot = None;
+        lock(&self.waiting).clear();
+    }
+
+    /// The watcher `id` stopped (R2.5): watch mode goes off in memory, unless another has taken its place.
+    fn watch_failed(&self, id: u64, reason: &str) {
+        {
+            let mut slot = lock(&self.watcher);
+            if slot.as_ref().is_none_or(|armed| armed.id != id) {
+                return;
+            }
+            self.state().watching = false;
+            self.disarm(&mut slot);
+        }
+        self.say_watch_stopped(reason);
+    }
+
+    fn say_watch_stopped(&self, reason: &str) {
+        self.send_watch();
+        self.notice(format!("Watch mode stopped: {reason}"));
+    }
+
+    /// The watcher's saves, on its own thread: it takes `waiting` alone.
+    fn saved(&self, files: Vec<PathBuf>) {
+        lock(&self.waiting).extend(files);
+        self.drain_later();
+    }
+
+    /// Runs the saves waiting on a thread of their own; none starts when none waits.
+    fn drain_later(&self) {
+        if lock(&self.waiting).is_empty() {
+            return;
+        }
+        if let Some(runner) = self.this.upgrade() {
+            // no thread: the saves wait for the next operation to end
+            let _ = thread::Builder::new()
+                .name("grace-watch-run".into())
+                .spawn(move || runner.drain());
+        }
+    }
+
+    /// Runs the saved features waiting, if nothing else runs (R3.1, R4.1). The check, the claim of the runner and the
+    /// taking of the saves are one step, so a click in between neither loses a save nor draws a notice.
+    fn drain(&self) {
+        let (files, filter) = {
+            let mut s = self.state();
+            // off: turned off, or its watcher failed, and the saves are not dropped yet
+            if s.busy() || s.settling > 0 || !s.watching || s.project.is_none() {
+                return;
+            }
+            let mut waiting = lock(&self.waiting);
+            let mut c = self.ctl();
+            if waiting.is_empty() || c.disposing {
+                return;
+            }
+            c.cancelled = false;
+            s.phase = Phase::Busy { opening: None };
+            let files: Vec<PathBuf> = std::mem::take(&mut *waiting).into_iter().collect();
+            (files, s.filter.clone())
+        };
+        if let Err(e) = self.operate(|| self.run_target(RunTarget::Files(files), filter, false)) {
+            self.notice(e.to_string());
+        }
     }
 
     fn set_opening(&self, root: Option<String>) {
@@ -636,7 +910,7 @@ impl Inner {
                     s.tree = None;
                     s.watching = false;
                 }
-                // arm(): watch mode, P4
+                self.arm();
                 self.send_watch();
                 self.publish(LastProject {
                     project: None,
@@ -663,7 +937,7 @@ impl Inner {
         let report = self.state().report.take(); // a report of the project open before
         let skipped = skipped_properties(&self.data_dir, root);
         let layout = detect_layout(Path::new(root)).layout;
-        let libraries = self.setup.list_libraries(Path::new(root), layout);
+        let libraries = self.list_libraries(root, layout)?;
         let start = self.start(
             root,
             // unreadable: none saved, as the loaders read it
@@ -684,15 +958,14 @@ impl Inner {
             self.state().report = report;
             return Ok(false);
         }
-        self.send_breakpoints(Vec::new()); // another project's lines mean nothing here
-        // waiting.clear(): watch mode's saves of the project open before, P4
+        self.send_breakpoints(Vec::clear); // another project's lines mean nothing here
+        // the watcher of the project open before goes, with its saves
+        self.disarm(&mut lock(&self.watcher));
         let watching = load_project_watch(&self.data_dir, root);
         self.state().watching = watching;
-        // arm(): watch mode, P4
+        self.arm();
         self.send_watch();
-        let code = self
-            .setup
-            .java_code(Path::new(root), layout, &self.project_dir_of(root));
+        let (code, build) = self.java_code(root, layout);
         let mut notice = Vec::new();
         if !skipped.is_empty() {
             notice.push(format!(
@@ -702,9 +975,9 @@ impl Inner {
         }
         notice.extend(detect_layout(Path::new(root)).pom_notice);
         notice.extend(libraries);
-        notice.extend(code.said);
+        notice.extend(code);
         if !notice.is_empty() {
-            self.say(&notice, code.build);
+            self.say(&notice, build);
         }
         if let Err(e) = save_opened_project(&self.data_dir, root) {
             self.recent_notice(&e);
@@ -722,6 +995,22 @@ impl Inner {
             return Ok(());
         }
         self.open(root).map(|_| ())
+    }
+
+    fn open_subfolder(&self, folder: &str) -> io::Result<()> {
+        let root = {
+            let s = self.state();
+            s.last
+                .as_ref()
+                .filter(|last| last.subfolders.iter().flatten().any(|f| f == folder))
+                .and_then(|last| last.project.as_ref())
+                .map(|p| p.root.clone())
+        };
+        let Some(root) = root else {
+            self.notice(INVALID);
+            return Ok(());
+        };
+        self.open(&text(&Path::new(&root).join(folder))).map(|_| ())
     }
 
     fn remove_recent(&self, root: &str) {
@@ -778,8 +1067,8 @@ impl Inner {
             error: None,
             subfolders: None,
         });
-        self.send_breakpoints(Vec::new());
-        // arm(): watch mode, P4
+        self.send_breakpoints(Vec::clear);
+        self.arm();
         self.send_watch();
         if let Err(e) = forget_last_project(&self.data_dir) {
             // after the project event: the window clears its notice on every project event
@@ -796,8 +1085,7 @@ impl Inner {
     }
 
     fn refresh_body(&self, project: Project) -> io::Result<()> {
-        let root = Path::new(&project.root);
-        let libraries = self.setup.list_libraries(root, project.layout);
+        let libraries = self.list_libraries(&project.root, project.layout)?;
         let (filter, envs, threads) = {
             let s = self.state();
             (s.filter.clone(), s.envs.clone(), s.threads)
@@ -818,19 +1106,74 @@ impl Inner {
         if !self.rediscover(project, start)? {
             return Ok(());
         }
-        // arm(): karate-pom.json may have changed the feature roots (watch mode R2.4), P4
-        let code = self
-            .setup
-            .java_code(Path::new(&root), layout, &self.project_dir_of(&root));
-        let said: Vec<String> = libraries.into_iter().chain(code.said).collect();
+        self.arm(); // karate-pom.json may have changed the feature roots (watch mode R2.4)
+        let (code, build) = self.java_code(&root, layout);
+        let said: Vec<String> = libraries.into_iter().chain(code).collect();
         if !said.is_empty() {
-            self.say(&said, code.build);
+            self.say(&said, build);
         }
         Ok(())
     }
 
+    fn build(&self) -> io::Result<()> {
+        let Some(project) = self.state().project.clone() else {
+            return Ok(());
+        };
+        let Some(tool) = BuildTool::of(project.layout) else {
+            return Ok(());
+        };
+        self.guarded(|| self.build_body(project, tool)).map(|_| ())
+    }
+
+    fn build_body(&self, project: Project, tool: BuildTool) -> io::Result<()> {
+        let folder = Path::new(&project.root);
+        let lookup = self.lookup();
+        let Some(launcher) = libraries::find_tool(folder, tool, &lookup) else {
+            let why = libraries::no_tool_reason(tool);
+            self.notice(format!(
+                "Grace could not build the project's Java code with {tool:?}: {why}."
+            ));
+            return Ok(());
+        };
+        let started = SystemTime::now();
+        // the person's environment as is: Grace's Java cannot compile (build from the notice R2.2)
+        let mut env: Env = std::env::vars_os().collect();
+        env.push(("GRACE_TOOL".into(), launcher.clone().into())); // the last of a name wins
+        let none = Path::new(""); // a build writes no classpath file and takes no init script
+        let start = libraries::tool_start(tool, Goal::Build, &launcher, none, none);
+        let (code, lines) = self.run_tool(folder, tool, Goal::Build, start, env);
+        if self.cancelled() {
+            self.say(&["Build cancelled."], true);
+            return Ok(());
+        }
+        if code != Some(0) {
+            let why = libraries::build_failure(tool, &lines, libraries::has_jdk(&lookup));
+            self.say(&[why], true);
+            return Ok(());
+        }
+        // shortcut: without the time, a Gradle build that rewrote no class shows the notice again (R4.3)
+        let _ = compiled::write_built(&self.project_dir_of(&project.root), started);
+        self.refresh_body(project)
+    }
+
+    /// The test code notice with the last Build's time (project libraries R8), and whether it offers Build: only when a
+    /// build tool is found (build from the notice R1.1–R1.2).
+    fn java_code(&self, root: &str, layout: Layout) -> (Option<String>, bool) {
+        let folder = Path::new(root);
+        let built = compiled::read_built(&self.project_dir_of(root));
+        let said = compiled::test_code_notice(folder, layout, built);
+        let build = said.is_some()
+            && BuildTool::of(layout).is_some_and(|tool| libraries::find_tool(folder, tool, &self.lookup()).is_some());
+        (said, build)
+    }
+
+    /// The variables Maven and Gradle are looked for with.
+    fn lookup(&self) -> Env {
+        self.lookup_env.clone().unwrap_or_else(|| std::env::vars_os().collect())
+    }
+
     /// One notice of `said`, with the Build button when `build`.
-    fn say(&self, said: &[String], build: bool) {
+    fn say<S: AsRef<str>>(&self, said: &[S], build: bool) {
         self.emit(AppEvent::Notice {
             message: join_notices(said),
             success: None,
@@ -991,18 +1334,14 @@ impl Inner {
         })
     }
 
-    fn run(&self, key: &str) -> io::Result<()> {
+    fn run(&self, key: &str, debug: bool) -> io::Result<()> {
         if self.state().project.is_none() {
             return Ok(());
         }
         self.guarded(|| {
             let (old, filter) = {
                 let s = self.state();
-                let old = s
-                    .tree
-                    .as_deref()
-                    .and_then(|t| crate::karate::tree::find_node(t, key))
-                    .map(OldNode::from);
+                let old = s.tree.as_deref().and_then(|t| find_node(t, key)).map(OldNode::from);
                 (old, s.filter.clone())
             };
             self.run_target(
@@ -1012,9 +1351,28 @@ impl Inner {
                     gone: "This test changed; the tree was refreshed",
                 },
                 filter,
+                debug,
             )
         })
         .map(|_| ())
+    }
+
+    /// The window's commands are refused while not paused, but for a pause: the flag is the run's, taken under the
+    /// lock, so a command and the socket's end never both resume one pause.
+    fn debug_command(&self, c: DebugCommand) {
+        let mut d = lock(&self.debug);
+        let Some(run) = d.as_mut() else {
+            return;
+        };
+        if c != DebugCommand::Pause {
+            if !run.paused {
+                return;
+            }
+            run.paused = false;
+            // before the command: the next pause, which the command lets come, reaches the run's thread after it
+            let _ = run.to_run.send(run::Msg::Resumed);
+        }
+        run.session.command(c);
     }
 
     fn rerun(&self, id: &str, failed_only: bool) -> io::Result<()> {
@@ -1054,6 +1412,47 @@ impl Inner {
         find_trend(&self.listed(project.as_ref()), tree.as_deref(), key, env.as_deref())
     }
 
+    fn steps(&self, key: &str) -> Option<Vec<FileStep>> {
+        let (root, file, line) = {
+            let s = self.state();
+            let tree = s.tree.as_deref()?;
+            let node = find_node(tree, key)?;
+            let section = match node.kind {
+                NodeKind::Scenario => node,
+                NodeKind::Row => parent_of(tree, key)?, // a row runs its outline's steps
+                _ => return None,
+            };
+            (s.project.as_ref()?.root.clone(), node.file.clone(), section.line?)
+        };
+        // read with the lock free: a file on a slow disk holds up no event
+        let bytes = fs::read(locate(&detect_layout(Path::new(&root)).bases, &file)).ok()?;
+        Some(file_steps(&String::from_utf8_lossy(&bytes), line))
+    }
+
+    fn toggle_breakpoint(&self, file: &str, line: u32) {
+        let feature = format!("f:{file}");
+        let known = line >= 1
+            && self
+                .state()
+                .tree
+                .as_deref()
+                .is_some_and(|t| find_node(t, &feature).is_some());
+        if !known {
+            self.notice(INVALID);
+            return;
+        }
+        self.send_breakpoints(|all| {
+            let before = all.len();
+            all.retain(|b| b.file != file || b.line != line);
+            if all.len() == before {
+                all.push(Breakpoint {
+                    file: file.to_owned(),
+                    line,
+                });
+            }
+        });
+    }
+
     fn run_report_path(&self, id: &str) -> Option<PathBuf> {
         let root = self.state().project.as_ref()?.root.clone();
         let dir = self.project_dir_of(&root);
@@ -1063,9 +1462,9 @@ impl Inner {
     }
 
     fn cancel(&self) {
-        // waiting.clear(): Cancel means stop (watch mode R4.2), P4
         let proc = {
             let s = self.state();
+            lock(&self.waiting).clear(); // Cancel means stop (watch mode R4.2)
             if !s.busy() {
                 return;
             }
@@ -1080,7 +1479,7 @@ impl Inner {
     }
 
     fn replay(&self) -> Vec<AppEvent> {
-        let (head, project, tree, breakpoints, opening, busy) = {
+        let (head, project, tree, breakpoints, opening, busy, listing) = {
             let s = self.state();
             let head = s.last_event().map(|last| {
                 [
@@ -1100,19 +1499,21 @@ impl Inner {
                 s.breakpoints.clone(),
                 s.opening(),
                 s.busy(),
+                s.listing,
             )
         };
         let opening = AppEvent::Opening { root: opening };
-        // `listing` while a build tool runs: P4
         let busy = AppEvent::Busy { busy };
+        // only while it runs: a window that just loaded starts with none
+        let listing = listing.map(|(tool, goal)| listing_event(Some(tool), goal));
+        let tail = [opening, busy].into_iter().chain(listing);
         let Some(head) = head else {
-            return vec![opening, busy];
+            return tail.collect();
         };
         let mut events = Vec::from(head);
         events.extend(self.history_events(project.as_ref(), tree.as_deref()));
         events.push(AppEvent::Breakpoints { breakpoints });
-        events.push(opening);
-        events.push(busy);
+        events.extend(tail);
         events
     }
 
@@ -1124,7 +1525,7 @@ impl Inner {
             c.cancelled = true;
             c.proc.clone()
         };
-        // the watcher and the saves waiting: P4
+        self.disarm(&mut lock(&self.watcher));
         // The kill ends the run's process; the run then writes its record before the operation ends.
         if let Some(proc) = proc {
             proc.kill();
@@ -1139,9 +1540,20 @@ impl Inner {
         let _ = fs::remove_file(&self.pid_file);
     }
 
-    fn send_breakpoints(&self, breakpoints: Vec<Breakpoint>) {
-        self.state().breakpoints.clone_from(&breakpoints);
-        // the debug session's breakpoints: P4
+    /// Changes the breakpoints under the lock, so two toggles never lose one, then sends the whole set, to the debug
+    /// run's listener first (R2.3).
+    fn send_breakpoints(&self, change: impl FnOnce(&mut Vec<Breakpoint>)) {
+        let mut s = self.state();
+        change(&mut s.breakpoints);
+        let breakpoints = s.breakpoints.clone();
+        // `debug` taken before `state` is let go keeps two toggles' writes in order; the write, which can wait for
+        // Java to read, holds `debug` alone
+        let d = lock(&self.debug);
+        drop(s);
+        if let Some(d) = d.as_ref() {
+            d.session.set_breakpoints(breakpoints.clone());
+        }
+        drop(d);
         self.emit(AppEvent::Breakpoints { breakpoints });
     }
 
@@ -1264,7 +1676,7 @@ impl Inner {
 
     /// Open and Refresh (pom defaults R1): each control's value when `saved`, else the pom's, else Grace's default.
     fn start(&self, root: &str, saved: SavedControls, filter: FilterState, envs: EnvSettings, threads: u32) -> Start {
-        let pom = pom_start(Path::new(root), self.setup.as_ref());
+        let pom = pom_start(Path::new(root));
         Start {
             filter: if saved.filter {
                 filter
@@ -1404,6 +1816,113 @@ impl Inner {
         Ok(true)
     }
 
+    /// Lists a Maven or Gradle project's libraries with its own build when the kept list is stale (project libraries
+    /// spec R2–R6). The notice of a failure; None when listed, still good, standalone or cancelled.
+    fn list_libraries(&self, root: &str, layout: Layout) -> io::Result<Option<String>> {
+        let Some(tool) = BuildTool::of(layout) else {
+            return Ok(None);
+        };
+        let folder = Path::new(root);
+        // nowhere to look for tests: nothing could use the libraries (sub-folder offer R5)
+        if detect_layout(folder).feature_roots.is_empty() {
+            return Ok(None);
+        }
+        let dir = self.project_dir_of(root);
+        let key = libraries::library_key(folder, tool);
+        let kept = libraries::read_kept(&dir);
+        if !libraries::is_stale(kept.as_ref(), tool, &key) {
+            return Ok(None);
+        }
+        let said = |reason: &str| {
+            let rest = if kept.as_ref().is_some_and(|k| k.tool == layout) {
+                "Grace uses the libraries it listed before."
+            } else {
+                "Tests that use them will fail."
+            };
+            format!("Grace could not list the project's libraries with {tool:?}: {reason}. {rest}")
+        };
+        let lookup = self.lookup();
+        let Some(launcher) = libraries::find_tool(folder, tool, &lookup) else {
+            let why = said(libraries::no_tool_reason(tool));
+            return Ok(Some(format!(
+                "{why} Install {tool:?}, or add the {tool:?} wrapper to the project."
+            )));
+        };
+        fs::create_dir_all(&dir).map_err(at(&dir))?;
+        let file = dir.join("libraries.txt");
+        let init_script = dir.join("libraries.gradle");
+        // never a list of an earlier call
+        if let Err(e) = fs::remove_file(&file)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(at(&file)(e));
+        }
+        if tool == BuildTool::Gradle {
+            fs::write(&init_script, libraries::INIT_SCRIPT).map_err(at(&init_script))?;
+        }
+        // the person's environment as is: it is their build
+        let env = libraries::tool_env(
+            std::env::vars_os().collect(),
+            &ToolEnv {
+                tool: &launcher,
+                file: &file,
+                init_script: &init_script,
+                search_path: libraries::var(&lookup, "PATH").unwrap_or_default(),
+                jre_dir: (tool == BuildTool::Maven).then_some(self.vendor.jre_dir.as_path()),
+            },
+        );
+        let start = libraries::tool_start(tool, Goal::List, &launcher, &file, &init_script);
+        let (code, lines) = self.run_tool(folder, tool, Goal::List, start, env);
+        if self.cancelled() {
+            return Ok(None);
+        }
+        let list = fs::read(&file).ok(); // no file: a failure
+        let _ = fs::remove_file(&file);
+        let Some(list) = list.filter(|_| code == Some(0)) else {
+            return Ok(Some(said(&libraries::failure_reason(&lines))));
+        };
+        let jars = libraries::parse_libraries(&String::from_utf8_lossy(&list), &detect_layout(folder).classpath);
+        let kept = KeptLibraries {
+            tool: layout,
+            key,
+            jars,
+        };
+        libraries::write_kept(&dir, &kept).map_err(at(&dir))?;
+        Ok(None)
+    }
+
+    /// Runs the project's build tool (project libraries R3) as the runner's one process, so Cancel stops it, and says
+    /// so with `listing` events: listing the libraries or building the Java code, as `goal` says. Its exit code and
+    /// output; starts nothing once cancelled.
+    fn run_tool(&self, root: &Path, tool: BuildTool, goal: Goal, start: ToolStart, env: Env) -> (Exit, Vec<String>) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let proc = {
+            let mut c = self.ctl();
+            if c.cancelled {
+                return (None, Vec::new());
+            }
+            let sink = Arc::clone(&lines);
+            let options = SpawnOptions {
+                env: Some(env),
+                verbatim_args: start.verbatim_args,
+                ..SpawnOptions::default()
+            };
+            let on_lines = move |l| lock(&sink).extend::<Vec<String>>(l);
+            let proc = Arc::new(spawn_karate(&start.program, &start.args, root, on_lines, options));
+            c.proc = Some(Arc::clone(&proc));
+            proc
+        };
+        // after the spawn: a Cancel prompted by this event finds the process to kill
+        self.state().listing = Some((tool, goal));
+        self.emit(listing_event(Some(tool), goal));
+        let code = proc.wait();
+        self.clear_proc();
+        self.state().listing = None;
+        self.emit(listing_event(None, goal));
+        let lines = std::mem::take(&mut *lock(&lines));
+        (code, lines)
+    }
+
     /// Empties and returns `<project dir>/dryrun`, so no file of an earlier dry run is ever read.
     fn dry_run_dir(&self, root: &str) -> io::Result<PathBuf> {
         let dir = self.project_dir_of(root).join("dryrun");
@@ -1424,7 +1943,7 @@ impl Inner {
         let tags = if p.dry_run { Vec::new() } else { tag_args(p.filter) };
         let mut classpath = p.layout.classpath.clone();
         classpath.extend(extension_jars(&self.home, root));
-        classpath.extend(self.setup.kept_jars(&self.project_dir_of(p.root), p.layout.layout));
+        classpath.extend(libraries::kept_jars(&self.project_dir_of(p.root), p.layout.layout));
         let args = build_args(&BuildArgs {
             jar: &self.vendor.jar,
             classpath: &classpath,
@@ -1437,7 +1956,7 @@ impl Inner {
             arg_file: p.arg_file,
             threads: p.threads,
             config_dir: p.layout.config_dir.as_deref(),
-            debug: None,                                 // the step debugger: P4
+            debug: p.debug,
             junit_xml: !p.dry_run && p.layout.junit_xml, // the dry run's reports are never read
         });
         #[cfg(test)]
@@ -1506,6 +2025,7 @@ impl Inner {
                 filter: &no_filter(),
                 threads,   // build_args passes 1 to a dry run
                 vars: &[], // dry runs do not execute config (environment switcher R2)
+                debug: None,
             };
             let Some(proc) = self.spawn(plan, move |l| lock(&sink).extend(l)) else {
                 return Ok(Discovery::Cancelled);
@@ -1525,7 +2045,7 @@ impl Inner {
             }
         };
         let subfolders = match &tree {
-            Some(t) if leaf_keys(t).is_empty() => self.setup.karate_folders(root),
+            Some(t) if leaf_keys(t).is_empty() => karate_folders(root),
             _ => Vec::new(),
         };
         if self.cancelled() {

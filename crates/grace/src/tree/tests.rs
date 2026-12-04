@@ -695,8 +695,8 @@ fn a_folder_and_a_feature_have_their_icon_and_a_test_none() {
 /// `Tree.test.tsx` "shows the run button muted, green when its row is hovered, focused or selected".
 #[gpui::test]
 fn the_run_button_is_green_on_a_hovered_focused_or_selected_row(cx: &mut TestAppContext) {
-    assert!(!run_is_green(false, false, false));
-    assert!(run_is_green(true, false, false) && run_is_green(false, true, false) && run_is_green(false, false, true));
+    assert!(!lit(false, false, false));
+    assert!(lit(true, false, false) && lit(false, true, false) && lit(false, false, true));
     let (_h, mut cx, tree) = setup(cx, state("/p", &["a", "b"]));
     let hovered = |tree: &Entity<Tree>, cx: &mut VisualTestContext| cx.update(|_, cx| tree.read(cx).hovered.clone());
     cx.simulate_mouse_move(at_row(1, 2, 150.), None, gpui::Modifiers::none());
@@ -799,15 +799,15 @@ fn a_rows_run_button_shows_the_hand() {
     use gpui::{CursorStyle, Styled as _};
     let cursor = |mut b: Button| b.style().mouse_cursor;
     assert_eq!(
-        cursor(run_button("run", "basic.feature")),
+        cursor(row_button("run", "Run basic.feature".into())),
         Some(CursorStyle::PointingHand)
     );
     assert_eq!(
-        cursor(run_button("run", "basic.feature").off(false)),
+        cursor(row_button("run", "Run basic.feature".into()).off(false)),
         Some(CursorStyle::PointingHand)
     );
     assert_eq!(
-        cursor(run_button("run", "basic.feature").off(true)),
+        cursor(row_button("run", "Run basic.feature".into()).off(true)),
         Some(CursorStyle::OperationNotAllowed)
     );
 }
@@ -1019,3 +1019,112 @@ mod open_in_vs_code {
         assert_eq!(h.seams.urls(), ["vscode://file/tests/a.feature:14"]);
     }
 }
+
+/// A project whose tree has no test, offering `folders`.
+fn empty_offering(folders: &[&str]) -> AppState {
+    let mut s = testing::project("D:/p", Layout::Maven, 0);
+    s.tree = Some(node("d:", NodeKind::Folder, vec![]));
+    s.subfolders = folders.iter().map(|f| f.to_string()).collect();
+    s
+}
+
+/// `Tree.test.tsx` "offers the folders below an empty project" (SO-01, SO-02): a button per folder under the hint,
+/// which opens it, off while Grace is busy, gone once a tree offers nothing.
+#[gpui::test]
+fn offers_the_folders_below_an_empty_project(cx: &mut TestAppContext) {
+    let (h, mut cx, _tree) = setup(cx, empty_offering(&["karate", "tests/api"]));
+    let area = cx.debug_bounds("tree-message").unwrap();
+    let hint = cx.debug_bounds("tree-empty-hint").expect("the hint");
+    let first = cx.debug_bounds("open-subfolder:karate").expect("Open karate/");
+    let second = cx.debug_bounds("open-subfolder:tests/api").expect("Open tests/api/");
+    for button in [first, second] {
+        assert!(area.contains(&button.center()), "{area:?} {button:?}");
+        assert!(button.top() >= hint.bottom(), "under the hint: {hint:?} {button:?}");
+    }
+    let click = |cx: &mut VisualTestContext, at: gpui::Bounds<gpui::Pixels>| {
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(&mut cx, second);
+    assert_eq!(h.backend.calls(), ["open_subfolder tests/api"]);
+
+    // a discovery or a listing, then a run
+    for (busy, run) in [(true, false), (false, true)] {
+        h.update(&mut cx, |s| {
+            s.busy = busy;
+            s.run.active = run;
+        });
+        click(&mut cx, first);
+        click(&mut cx, second);
+        assert_eq!(h.backend.calls().len(), 1, "busy {busy}, run {run}");
+    }
+
+    h.set(&mut cx, empty_offering(&[]));
+    assert!(cx.debug_bounds("tree-empty-hint").is_some());
+    assert!(cx.debug_bounds("open-subfolder:karate").is_none());
+}
+
+/// The most the walk offers, in a short window: the empty tree scrolls to the last, as Electron Grace's does.
+#[gpui::test]
+fn scrolls_to_the_offers_that_do_not_fit(cx: &mut TestAppContext) {
+    let folders: Vec<String> = (0..10)
+        .map(|i| format!("services/a-long-module-name-{i}/karate"))
+        .collect();
+    let names: Vec<&str> = folders.iter().map(String::as_str).collect();
+    let (_h, mut cx, _tree) = setup(cx, empty_offering(&names));
+    cx.simulate_resize(gpui::size(gpui::px(320.), gpui::px(200.)));
+    cx.run_until_parked();
+    let last = "open-subfolder:services/a-long-module-name-9/karate";
+    let area = cx.debug_bounds("tree-message").unwrap();
+    assert!(cx.debug_bounds(last).unwrap().top() > area.bottom(), "below the view");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: area.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let shown = cx.debug_bounds(last).unwrap();
+    assert!(area.contains(&shown.center()), "{area:?} {shown:?}");
+}
+
+// `Tree.test.tsx` 84: the feature and the scenario holding a breakpoint have the dot
+#[gpui::test]
+fn marks_the_feature_and_the_scenario_holding_a_breakpoint(cx: &mut TestAppContext) {
+    let mut s = state("/p", &["a", "b"]);
+    for (i, line) in [(0, 3), (1, 6)] {
+        s.tree.as_mut().unwrap().children[0].children[0].children[i].line = Some(line);
+    }
+    let (h, mut cx, tree) = setup(cx, s);
+    toggle(&tree, "f:tests/a.feature", &mut cx);
+    let dotted = |cx: &mut VisualTestContext| -> Vec<String> {
+        keys(&tree, cx)
+            .into_iter()
+            .filter(|k| {
+                cx.debug_bounds(Box::leak(format!("breakpoint-mark:{k}").into_boxed_str()))
+                    .is_some()
+            })
+            .collect()
+    };
+    assert!(dotted(&mut cx).is_empty());
+    let set = vec![grace_core::model::events::Breakpoint {
+        file: "tests/a.feature".into(),
+        line: 7,
+    }];
+    h.update(&mut cx, |s| s.breakpoints = set);
+    assert_eq!(dotted(&mut cx), ["f:tests/a.feature", "s:tests/a.feature#1"]);
+    // after the name
+    let at = |cx: &mut VisualTestContext, id: &'static str| cx.debug_bounds(id).unwrap();
+    let row = at(&mut cx, "tree-row:s:tests/a.feature#1");
+    let mark = at(&mut cx, "breakpoint-mark:s:tests/a.feature#1");
+    assert!(mark.left() > row.left() + gpui::px(40.) && mark.right() < row.right());
+    // a new listing of the tests moves the dot with the lines
+    h.update(&mut cx, |s| {
+        s.tree.as_mut().unwrap().children[0].children[0].children[1].line = Some(8);
+        s.trees += 1;
+    });
+    assert_eq!(dotted(&mut cx), ["f:tests/a.feature", "s:tests/a.feature#0"]);
+    h.update(&mut cx, |s| s.breakpoints.clear());
+    assert!(dotted(&mut cx).is_empty());
+}
+
+mod step_debugger;

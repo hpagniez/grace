@@ -392,7 +392,7 @@ Phase: the feature map puts "Flaky marks and proof" (`FlakyProof.tsx`, FL-*, `fl
 | Vitest test | Class | Rust test or reason |
 |---|---|---|
 | 83. a Debug button before Run, disabled during a run | later | P4: the debugger; Redesigns "phases". |
-| 84. marks the feature and the scenario holding a breakpoint | later | P4: the debugger (breakpoints); Redesigns "phases". |
+| 84. marks the feature and the scenario holding a breakpoint | ported | Since P4 slice 8: `grace::tree::tests::marks_the_feature_and_the_scenario_holding_a_breakpoint`; the lines of each: `grace_core::rows::tests::breakpoint_keys::marks_the_feature_and_the_test_whose_lines_hold_a_breakpoint`; the dot's name: `grace-e2e/tests/details.rs::a_breakpoint_set_before_a_run_shows_on_its_step_and_in_the_tree` |
 | 85. shows the pause mark on the paused test and selects it | later | P4: the debugger. The selection half is core's `grace_core::state::tests::the_step_debugger::the_first_pause_shows_the_variables_tab_and_selects_the_paused_test_later_ones_keep_the_tab`; `tree.rs` already draws the Paused mark. |
 
 ##### tree: open in VS Code (open-in-editor-from-tree R1, R2)
@@ -473,7 +473,7 @@ All six: LATER, P3. The feature map lists "Open in VS Code, from details and the
 | Vitest test | Class | Rust test or reason |
 |---|---|---|
 | 1 is one 44 px row on the ground | ported | `grace::toolbar::tests::order_and_shape_r13_1::is_one_44_px_row_on_the_ground`. By eye: ground fill |
-| 2 puts the controls in the order of the spec, Run all last | ported | `grace::toolbar::tests::order_and_shape_r13_1::puts_the_controls_in_the_order_of_the_spec_run_all_last`, `...::properties::sits_after_the_boxes_and_before_refresh`; with Env and Threads: `grace::window::tests::the_toolbar_keeps_its_items_in_order_and_its_boxes_at_the_controls_height`. Watch with P4 |
+| 2 puts the controls in the order of the spec, Run all last | ported | `grace::toolbar::tests::order_and_shape_r13_1::puts_the_controls_in_the_order_of_the_spec_run_all_last`, `...::properties::sits_after_the_boxes_and_before_refresh`; with Env and Threads: `grace::window::tests::the_toolbar_keeps_its_items_in_order_and_its_boxes_at_the_controls_height`; Watch's place since P4 slice 7: the first of these |
 | 3 separates Properties from Refresh and Open from Report with 1 px dividers | ported | `...::separates_the_project_from_refresh_and_open_from_report_with_1_px_dividers` (1 px, 20 px high, between) |
 | 4 every button keeps its label, 28 px tall or a 28 px icon | ported | `...::every_button_is_28_px_tall_and_the_icon_buttons_square`; labels as names: `grace-e2e/tests/open.rs::a_narrow_window_keeps_every_toolbar_button_on_screen_with_its_name` (the `TOOLBAR` list) |
 | 5 never wraps a button's label | n/a | CSS class `whitespace-nowrap`; a wrapped label would break the 28 px height asserted in `...::every_button_is_28_px_tall_...` and the widths in `a_narrow_window::*` |
@@ -504,10 +504,10 @@ All six: LATER, P3. The feature map lists "Open in VS Code, from details and the
 | 30 Env and Threads use the shared input style | ported | `grace::window::tests::the_toolbar_keeps_its_items_in_order_and_its_boxes_at_the_controls_height` (both boxes 28 px, fixed here). By eye: border, fill, radius |
 | 31 a normal run keeps Run all; a debug run shows Pause | P4 | Step debugger (Redesigns, `toolbar`) |
 | 32 paused: Continue, Step over, Step into; F5, F10, F11 | P4 | Step debugger |
-| 33 Watch: icon button named Watch, off until main says on | P4 | Watch (Redesigns, `toolbar`) |
-| 34 Watch asks main for the other state | P4 | Watch |
-| 35 Watch says what it does in its tooltip | P4 | Watch |
-| 36 Watch stays enabled during a run, off during an open | P4 | Watch |
+| 33 Watch: icon button named Watch, off until main says on | ported | `grace::toolbar::tests::the_watch_toggle_watch_mode_r1::is_an_icon_button_off_until_the_runner_says_on_with_its_own_icon_when_on`; its name and pressed state: `grace-e2e/tests/watch.rs`. By eye: the selected fill (`screens_watch`) |
+| 34 Watch asks main for the other state | ported | `grace::toolbar::tests::the_watch_toggle_watch_mode_r1::asks_the_runner_for_the_other_state_on_a_click` |
+| 35 Watch says what it does in its tooltip | ported | `grace::toolbar::tests::the_watch_toggle_watch_mode_r1::says_what_it_does_in_its_tooltip` |
+| 36 Watch stays enabled during a run, off during an open | ported | `grace::toolbar::tests::the_watch_toggle_watch_mode_r1::stays_on_during_a_run_and_is_off_during_an_open_and_with_no_project` |
 
 #### `StatusBar.test.tsx` (18)
 
@@ -597,10 +597,10 @@ All six: LATER, P3. The feature map lists "Open in VS Code, from details and the
 | 11 the location whole in a tooltip only when cut | ported | `grace::details::tests::long_text::shows_the_location_whole_only_when_it_is_cut` |
 | 12 a step whole in a tooltip only when cut | ported | `grace::details::tests::long_text::shows_a_step_whole_in_a_tooltip_only_when_it_is_cut` ("Given ...") |
 | 13 no raw palette class, no `dark:`, no title | ported | `grace::theme::tests::colours_come_only_from_the_theme` (scans `details.rs` too); `dark:` and `title=` have no GPUI twin |
-| 14 lists the steps from the file before a run | P4 | Redesigns, `details` (E-details-01's first half waits for the file's steps) |
-| 15 toggles a breakpoint on a step | P4 | Breakpoints |
+| 14 lists the steps from the file before a run | ported | `grace::details::tests::breakpoints::lists_the_steps_from_the_file_before_a_run_with_no_status_or_time`; in the app: `grace-e2e/tests/details.rs::failure_details` |
+| 15 toggles a breakpoint on a step | ported | `grace::details::tests::breakpoints::toggles_a_breakpoint_on_a_step_and_shows_the_runners_set`; the names: `grace-e2e/tests/details.rs::a_breakpoint_set_before_a_run_shows_on_its_step_and_in_the_tree`. By eye: the dot's fill and outline (`screens_breakpoints`) |
 | 16 marks the step the run is paused before | P4 | Debugger |
-| 17 the run's steps replace the file's, same toggles | P4 | Breakpoint toggles |
+| 17 the run's steps replace the file's, same toggles | ported | `grace::details::tests::breakpoints::the_runs_steps_replace_the_files_with_the_same_toggles` |
 | 18 opens the test at its line, during a run too | ported | `grace::details::tests::open_in_vs_code::opens_the_test_at_its_line_during_a_run_too` |
 | 19 no button for a row with no line | ported | `grace::details::tests::open_in_vs_code::shows_no_button_for_a_row_with_no_line` |
 | 20 the place on the error's first line is a link | ported | `grace::details::tests::open_in_vs_code::makes_the_place_karate_names_on_the_errors_first_line_a_link`; bug #220: `grace::details::tests::open_in_vs_code::a_long_place_that_wraps_starts_at_the_left` |
@@ -613,7 +613,7 @@ All six: LATER, P3. The feature map lists "Open in VS Code, from details and the
 | 26 Previous wraps round | P3 | |
 | 27 a lone failure has no stepping | P3 | |
 | 28 no stepping while a run goes on | P3 | |
-| 29 no breakpoint dot on a step below line 1 (#229 R1.4) | P4 | Breakpoints |
+| 29 no breakpoint dot on a step below line 1 (#229 R1.4) | ported | `grace::details::tests::breakpoints::has_no_toggle_on_a_step_below_line_1` |
 | 30 lists the folder's groups, largest first (#229 R5) | P3 | |
 | 31 Go to first selects the group's first test | P3 | |
 | 32 Go to first moves the focus to the test's heading | P3 | |

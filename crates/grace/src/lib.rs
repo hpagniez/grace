@@ -12,6 +12,7 @@ pub mod e2e;
 pub mod elements;
 pub mod env_picker;
 pub mod examples;
+pub mod failures;
 pub mod filter_bar;
 pub mod flaky_proof;
 pub mod history;
@@ -38,6 +39,7 @@ pub mod tooltip;
 pub mod tree;
 pub mod trends;
 pub mod ui;
+pub mod variables;
 pub mod window;
 
 use std::path::PathBuf;
