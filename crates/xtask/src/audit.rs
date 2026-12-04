@@ -6,10 +6,7 @@
 
 /// The advisories let through, each with why and since when. Remove an entry once its fix is in `package-lock.json`:
 /// the check says so when npm no longer reports it.
-const ALLOWED: &[(&str, &str)] = &[(
-    "GHSA-fc5q-39xc-vjpf",
-    "picomatch <= 4.0.7 (ReDoS), no patched release on 2026-11-18; in build tools only: `npm audit --omit=dev` is clean",
-)];
+const ALLOWED: &[(&str, &str)] = &[];
 
 /// A JSON value, as far as the report needs it: `Other` is a number, true, false or null.
 #[derive(Debug, PartialEq)]
