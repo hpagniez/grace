@@ -56,9 +56,8 @@
     "vitest": "5.0.5"
   },
   "overrides": {
-    "@electron/asar": {
-      "glob": "14.0.3",
-      "minimatch": "11.0.3"
+    "node-gyp": {
+      "tar": "8.1.2"
     }
   },
   "productName": "Grace"
