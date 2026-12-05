@@ -1,7 +1,9 @@
 //! `src/main/updates/switch.ts`: the hand-over to `switch.ps1` (app updates R8.5, R10.1), which swaps the install
 //! folder once Grace quits. The script is Electron Grace's own file, embedded and written as it is (P5 plan, porting
 //! rule 5), and the plan is written as `JSON.stringify` writes it: released Electron versions read and write both.
+#[cfg(any(windows, test))]
 use std::fs;
+#[cfg(any(windows, test))]
 use std::io;
 use std::path::PathBuf;
 
@@ -38,11 +40,13 @@ pub const START_TIMEOUT_SEC: u64 = 120;
 pub const KEEP_BACKUPS: u32 = 3;
 
 /// `JSON.stringify(plan)`: compact, no character escaped past what JSON needs. A path that is not Unicode fails.
+#[cfg(any(windows, test))]
 fn plan_json(plan: &SwitchPlan) -> io::Result<String> {
     serde_json::to_string(plan).map_err(io::Error::other)
 }
 
 /// The files of the hand-over, in the staging folder.
+#[cfg(any(windows, test))]
 fn write_files(plan: &SwitchPlan) -> io::Result<()> {
     let dir = &plan.staging_dir;
     // files left by an earlier try would pass for this one running (R10.9) or the new version starting (R10.6)
