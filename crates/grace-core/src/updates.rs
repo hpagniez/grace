@@ -4,6 +4,7 @@
 pub mod check;
 #[cfg(windows)]
 pub mod http;
+pub mod preflight;
 
 #[cfg(all(test, windows))]
 mod test_server;
