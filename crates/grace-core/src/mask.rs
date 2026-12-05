@@ -6,9 +6,8 @@
 //! `EXACT`; a field a future event gains is masked without anyone listing it. Here an event is typed, so the walk is
 //! typed too (`Masker::mask_event`): every field is named in a destructuring with no `..`, so a field added to an event
 //! stops this file compiling until someone decides whether it is run text. That keeps the TypeScript's guarantee, and
-//! costs no copy of the event: strings are changed in place, and only those that hold a secret are touched. Parts of
-//! an event that are still plain JSON (`Updates`, `UpdatePrompt`, `UpdateProgress`) go through the TypeScript's
-//! generic walk, `Masker::mask_json`. The differences from the TypeScript are listed on `mask_event`.
+//! costs no copy of the event: strings are changed in place, and only those that hold a secret are touched. The
+//! differences from the TypeScript are listed on `mask_event`.
 use crate::model::env::{EnvView, RowView};
 use crate::model::events::{AppEvent, DebugVar, Paused, Project, ScenarioUpdate, Step};
 use crate::model::flaky::{FlakyEnv, FlakyRun, FlakyTest};
@@ -17,6 +16,7 @@ use crate::model::http::{HttpCall, HttpHeader};
 use crate::model::js;
 use crate::model::node::TestNode;
 use crate::model::tags::FilterState;
+use crate::model::updates::{Backup, Release, UpdateProgress, UpdateSettings, UpdateView};
 use serde_json::Value;
 
 /// What a secret becomes.
@@ -152,6 +152,21 @@ impl Masker {
         }
     }
 
+    /// A release's text. Its version is a `Version`: numbers, never run text.
+    fn release(&self, release: &mut Release) {
+        let Release {
+            version: _,
+            prerelease: _,
+            published_at,
+            url,
+            size: _,
+            sha256,
+        } = release;
+        self.mask_in_place(published_at);
+        self.mask_in_place(url);
+        self.mask_in_place(sha256);
+    }
+
     fn all(&self, texts: &mut [String]) {
         texts.iter_mut().for_each(|t| self.mask_in_place(t));
     }
@@ -255,13 +270,54 @@ impl Masker {
                     self.mask_in_place(&mut e.path);
                 }
             }
-            AppEvent::Updates { view } => self.mask_json(view),
-            AppEvent::UpdatePrompt { release } => self.mask_json(release),
-            AppEvent::UpdateProgress { progress } => {
-                if let Some(progress) = progress {
-                    self.mask_json(progress);
+            AppEvent::Updates {
+                view:
+                    UpdateView {
+                        running,
+                        packaged: _,
+                        settings:
+                            UpdateSettings {
+                                channel: _,
+                                check_at_startup: _,
+                                auto_update: _,
+                                skipped: _,
+                                failed: _,
+                                last_checked,
+                            },
+                        releases,
+                        checking: _,
+                        error,
+                        backups,
+                    },
+            } => {
+                self.mask_in_place(running);
+                self.opt(last_checked);
+                releases.iter_mut().flatten().for_each(|r| self.release(r));
+                self.opt(error);
+                for Backup { version, saved_at } in backups {
+                    self.mask_in_place(version);
+                    self.mask_in_place(saved_at);
                 }
             }
+            AppEvent::UpdatePrompt { release } => self.release(release),
+            AppEvent::UpdateProgress { progress } => match progress {
+                Some(UpdateProgress::Step {
+                    version,
+                    rollback: _,
+                    step: _,
+                    received: _,
+                    total: _,
+                }) => self.mask_in_place(version),
+                Some(UpdateProgress::Error {
+                    version,
+                    rollback: _,
+                    error,
+                }) => {
+                    self.mask_in_place(version);
+                    self.mask_in_place(error);
+                }
+                None => {}
+            },
         }
     }
 
@@ -496,6 +552,7 @@ mod tests {
     use crate::model::history::StoredSelection;
     use crate::model::http::Attempt;
     use crate::model::node::{Layout, NodeKind, Status};
+    use crate::model::updates::UpdateStep;
     use indexmap::IndexMap;
     use serde_json::json;
 
@@ -746,7 +803,7 @@ mod tests {
         }
 
         /// The TypeScript hands the walk an event with fields the union does not name. A typed event has none: the
-        /// walk that finds run text by shape is `mask_json`, which the plain JSON parts of an event go through.
+        /// walk that finds run text by shape is `mask_json`, which the typed walk is checked against.
         #[test]
         fn masks_a_field_it_does_not_know_nested_too() {
             let mut event = json!({
@@ -770,13 +827,6 @@ mod tests {
                     "extra": "x **** y",
                     "nested": { "list": [{ "text": "****" }, 2, true, null] },
                 })
-            );
-            let view = json!({ "text": format!("a {S}"), "key": S, "list": [{ "status": S, "note": S }] });
-            assert_eq!(
-                masked(AppEvent::Updates { view }),
-                AppEvent::Updates {
-                    view: json!({ "text": "a ****", "key": S, "list": [{ "status": S, "note": "****" }] })
-                }
             );
         }
 
@@ -1234,13 +1284,54 @@ mod tests {
                 }],
             },
             AppEvent::Updates {
-                view: json!({ "text": t("a"), "key": exact(), "list": [t("b"), 1] }),
+                view: UpdateView {
+                    running: t("running"),
+                    packaged: true,
+                    settings: UpdateSettings {
+                        last_checked: Some(t("checked")),
+                        ..UpdateSettings::default()
+                    },
+                    releases: Some(vec![Release {
+                        version: "1.0.0-rc.6".parse().unwrap(),
+                        prerelease: true,
+                        published_at: t("at"),
+                        url: t("u"),
+                        size: 1,
+                        sha256: t("sha"),
+                    }]),
+                    checking: false,
+                    error: Some(t("error")),
+                    backups: vec![Backup {
+                        version: t("backup"),
+                        saved_at: t("saved"),
+                    }],
+                },
             },
             AppEvent::UpdatePrompt {
-                release: json!({ "url": t("u"), "version": exact() }),
+                release: Release {
+                    version: "1.0.0-rc.6".parse().unwrap(),
+                    prerelease: true,
+                    published_at: t("at"),
+                    url: t("u"),
+                    size: 1,
+                    sha256: t("sha"),
+                },
             },
             AppEvent::UpdateProgress {
-                progress: Some(json!({ "type": exact(), "message": t("m") })),
+                progress: Some(UpdateProgress::Step {
+                    version: t("v"),
+                    rollback: false,
+                    step: UpdateStep::Download,
+                    received: 1,
+                    total: 2,
+                }),
+            },
+            AppEvent::UpdateProgress {
+                progress: Some(UpdateProgress::Error {
+                    version: t("v"),
+                    rollback: false,
+                    error: t("m"),
+                }),
             },
             AppEvent::UpdateProgress { progress: None },
         ]
