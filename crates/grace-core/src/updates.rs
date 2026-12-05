@@ -7,6 +7,7 @@ pub mod fetch_zip;
 pub mod http;
 pub mod preflight;
 pub mod startup;
+pub mod switch;
 
 #[cfg(all(test, windows))]
 mod test_server;

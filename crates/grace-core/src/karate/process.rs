@@ -338,6 +338,12 @@ pub(crate) fn tar() -> PathBuf {
     sys::system32().join("tar.exe")
 }
 
+/// Windows PowerShell 5.1 by its full path, for the updater's switch script: never one found on PATH.
+#[cfg(windows)]
+pub(crate) fn powershell() -> PathBuf {
+    sys::system32().join(r"WindowsPowerShell\v1.0\powershell.exe")
+}
+
 #[cfg(windows)]
 mod sys {
     use super::*;
