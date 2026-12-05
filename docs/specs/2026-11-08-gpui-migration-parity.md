@@ -1383,10 +1383,10 @@ Every Vitest file under `src/` at the go decision, with its number of tests. Log
 | `src/main/secrets.test.ts` | 6 | `grace-core::secrets::tests` (10 tests, every Vitest test and the added ones) | ☑ |
 | `src/main/settings.test.ts` | 62 | `grace-core::settings::tests` (80 tests: every Vitest case, `it.each` rows one test each, and the bytes Node writes) | ☑ |
 | `src/main/trends.test.ts` | 10 | `grace-core::trends::tests` (11 tests) | ☑ |
-| `src/main/updates/check.test.ts` | 11 | `grace-core::updates::check` | ☐ |
+| `src/main/updates/check.test.ts` | 11 | `grace-core::updates::check::tests` (19 tests on Windows, 10 on Linux: the 11 of the Vitest file test for test in [P5 slice 2](../plans/2026-12-04-gpui-p5-updates-release.md), their HTTP halves on Windows against a local server; and 8 added: Node's `isAbsolute` on Windows, a redirect, the headers sent, a body that stops coming, a body cut short, a file past the cap, a byte that is not UTF-8, the reason for each of the client's errors); the client under it, `updates::http::tests` (15, Windows: the limit, the cancel from another thread and at any moment, a call on a closed handle, every handle closed once) | ☑ |
 | `src/main/updates/fetchZip.test.ts` | 11 | `grace-core::updates::fetchZip` | ☐ |
 | `src/main/updates/original-fs.test.ts` | 1 | `grace-core::updates::original-fs` | ☐ |
-| `src/main/updates/preflight.test.ts` | 14 | `grace-core::updates::preflight` | ☐ |
+| `src/main/updates/preflight.test.ts` | 14 | `grace-core::updates::preflight::tests` (19 tests on Windows, 17 on Linux: the 14 of the Vitest file test for test in [P5 slice 2](../plans/2026-12-04-gpui-p5-updates-release.md), the read-only parent and the real free space on Windows; and 5 added: a file named `.update`, names folded as JavaScript's `/i` folds them, the released zip's `app-files.json`, a size past `u64`, an install folder that cannot be read) | ☑ |
 | `src/main/updates/startup.test.ts` | 32 | `grace-core::updates::startup` | ☐ |
 | `src/main/updates/switch.test.ts` | 22 | `grace-core::updates::switch` | ☐ |
 | `src/main/updates/updater.test.ts` | 36 | `grace-core::updates::updater` | ☐ |
