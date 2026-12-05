@@ -332,6 +332,12 @@ pub fn cmd() -> PathBuf {
     sys::system32().join("cmd.exe")
 }
 
+/// Windows' bsdtar by its full path, for the updater's unpack: it reads zip, which Git's GNU tar on PATH cannot.
+#[cfg(windows)]
+pub(crate) fn tar() -> PathBuf {
+    sys::system32().join("tar.exe")
+}
+
 #[cfg(windows)]
 mod sys {
     use super::*;
