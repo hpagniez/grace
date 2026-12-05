@@ -86,6 +86,10 @@ impl Url {
     /// An `http` or `https` URL with a host and no user name or password: a user name would make
     /// `http://127.0.0.1:5000@evil.example/` a request to another host.
     pub(super) fn parse(url: &str) -> io::Result<Url> {
+        // a NUL would cut the host or the path WinHTTP is given short of what was cracked
+        if url.chars().any(char::is_control) {
+            return Err(io::Error::other("a URL with a control character"));
+        }
         // NUL-terminated as well as measured: WinHTTP reads a length of 0 as "up to the NUL", so the empty URL would
         // send it past the buffer
         let wide: Vec<u16> = url.encode_utf16().chain([0]).collect();
@@ -180,8 +184,9 @@ pub(super) fn open_request(connect: &Internet, url: &Url) -> io::Result<Internet
 pub(super) fn send(request: Raw, headers: &str) -> io::Result<()> {
     let wide: Vec<u16> = headers.encode_utf16().collect();
     let headers = (!wide.is_empty()).then_some(wide.as_slice());
-    // SAFETY: `request` is a request handle, or one closed meanwhile by `Cancel::stop`, which WinHTTP fails;
-    // `headers` outlives the call and its length is passed with it. No body.
+    // SAFETY: `request` is a request handle, or one closed meanwhile by `Cancel::stop`, which WinHTTP checks and fails
+    // (`http::tests::a_call_on_a_closed_request_fails`); no other handle opens while a request runs (`stream`'s
+    // `ONE`), so its value names no other. `headers` outlives the call and its length is passed with it. No body.
     unsafe { WinHttpSendRequest(request.0, headers, None, 0, 0, 0) }.map_err(os)
 }
 

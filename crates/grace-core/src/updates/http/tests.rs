@@ -80,7 +80,15 @@ fn refuses_a_url_with_a_user_name_or_one_it_cannot_read() {
     // passes the feed's `http://127.0.0.1:` test, and would take the request to another host
     let r = get("http://127.0.0.1:5000@evil.example/r", "", LONG, 1 << 20);
     assert!(matches!(r, Err(Error::Failed(_))), "{r:?}");
-    for bad in ["ftp://127.0.0.1/r", "not a url", ""] {
+    // a NUL would cut what WinHTTP is given short of what was cracked
+    for bad in [
+        "ftp://127.0.0.1/r",
+        "not a url",
+        "",
+        "http://127.0.0.1/r\0x",
+        "http://evil.example\0.127.0.0.1/r",
+        "http://127.0.0.1/r\nx",
+    ] {
         let r = get(bad, "", LONG, 1 << 20);
         assert!(matches!(r, Err(Error::Failed(_))), "{bad}: {r:?}");
     }
@@ -162,5 +170,45 @@ fn the_callbacks_error_stops_the_stream() {
         Err(Error::Failed(io::Error::other("disk full")))
     });
     assert!(matches!(r, Err(Error::Failed(e)) if e.to_string() == "disk full"));
+    all_closed();
+}
+
+/// A cancel can land between two calls, after the worker took the request's handle and before it calls with it: the
+/// call then runs on a closed handle, which WinHTTP refuses. Cancels at every point of many reads, none may crash or
+/// leak.
+#[test]
+fn cancels_at_any_moment_close_once_and_never_crash() {
+    let _one = serial();
+    for i in 0..200u64 {
+        let cancel = Cancel::default();
+        let r = thread::scope(|s| {
+            let reader = s.spawn(|| stream(&url("/big"), "", &cancel, |_| Ok(())));
+            // spread the cancels over the request's life: before it opens, while sending, between reads
+            let spin = Instant::now();
+            while spin.elapsed() < Duration::from_micros(i * 25) {
+                std::hint::spin_loop();
+            }
+            cancel.cancel();
+            reader.join().unwrap()
+        });
+        assert!(matches!(r, Ok(()) | Err(Error::Cancelled)), "{i}: {r:?}");
+    }
+    all_closed();
+}
+
+/// What `Cancel` rests on: WinHTTP checks its handles, so a call on a request closed under it fails, and crashes
+/// nothing.
+#[test]
+fn a_call_on_a_closed_request_fails() {
+    let _one = serial();
+    let u = sys::Url::parse(&url("/ok")).unwrap();
+    let session = sys::session().unwrap();
+    let connect = sys::connect(&session, &u).unwrap();
+    let request = sys::open_request(&connect, &u).unwrap();
+    let raw = request.raw();
+    drop(request);
+    assert!(sys::send(raw, "").is_err());
+    assert!(sys::read(raw, &mut [0u8; 16]).is_err());
+    drop((connect, session));
     all_closed();
 }

@@ -12,7 +12,6 @@ fn roomy(_: &Path) -> io::Result<u64> {
 
 struct Install {
     _parent: tempfile::TempDir,
-    parent: PathBuf,
     dir: PathBuf,
 }
 
@@ -28,11 +27,7 @@ fn install() -> Install {
     )
     .unwrap();
     fs::create_dir(dir.join("locales")).unwrap();
-    Install {
-        parent: parent.path().to_owned(),
-        _parent: parent,
-        dir,
-    }
+    Install { _parent: parent, dir }
 }
 
 fn check(i: &Install, zip_size: u64) -> Option<String> {
@@ -236,13 +231,13 @@ mod read_only_parent {
     #[test]
     fn refuses_a_parent_it_cannot_write_to() {
         let i = install();
-        let parent = i.parent.to_str().unwrap();
+        let parent = i.dir.parent().unwrap().to_str().unwrap();
         let user = std::env::var("USERNAME").unwrap();
         // `W` and `AD` deny adding files and folders; the install folder keeps its own rights
         icacls(&[parent, "/deny", &format!("{user}:(W,AD)")]);
         let _undo = Denied(parent, user);
         // an elevated user (GitHub's Windows runner) still writes past the deny entry
-        let probe = i.parent.join("probe");
+        let probe = i.dir.parent().unwrap().join("probe");
         match fs::create_dir(&probe) {
             Ok(()) => {
                 fs::remove_dir(&probe).unwrap();

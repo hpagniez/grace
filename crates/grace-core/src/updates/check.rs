@@ -48,7 +48,8 @@ pub fn fetch_releases(feed: &str, fetch: impl FnOnce(&str) -> Result<Vec<u8>, St
         read_file(feed)?
     };
     // an object is an error answer ({"message": …}), not "no releases" (R2.5)
-    match serde_json::from_slice::<Value>(&bytes) {
+    // decoded as `readFile(…, "utf8")` and `res.text()` decode: a bad byte is U+FFFD
+    match serde_json::from_str::<Value>(&String::from_utf8_lossy(&bytes)) {
         Ok(json @ Value::Array(_)) => Ok(parse_releases(&json)),
         _ => Err(UNREADABLE.into()),
     }
@@ -58,13 +59,19 @@ pub fn fetch_releases(feed: &str, fetch: impl FnOnce(&str) -> Result<Vec<u8>, St
 /// reason.
 #[cfg(windows)]
 pub fn get(url: &str, limit: Duration) -> Result<Vec<u8>, String> {
-    use super::http::{self, Error};
-    http::get(url, "Accept: application/vnd.github+json", limit, MAX).map_err(|e| match e {
+    super::http::get(url, "Accept: application/vnd.github+json", limit, MAX).map_err(reason)
+}
+
+/// The R2.5 reason for a failed GET.
+#[cfg(windows)]
+fn reason(e: super::http::Error) -> String {
+    use super::http::Error;
+    match e {
         Error::Timeout => "GitHub did not answer in time".into(),
         Error::Status(s) => format!("GitHub answered {s}"),
         Error::TooBig => UNREADABLE.into(),
         Error::Cancelled | Error::Failed(_) => UNREACHABLE.into(),
-    })
+    }
 }
 
 #[cfg(test)]

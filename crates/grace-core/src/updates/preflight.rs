@@ -54,7 +54,10 @@ const IGNORED: [&str; 2] = ["desktop.ini", "thumbs.db"];
 /// The lower-cased names in the folder's list; none when the list is missing or unreadable. The build writes names
 /// only: an entry that is not a string names nothing.
 fn listed(install: &Path) -> HashSet<String> {
-    match fs::read(install.join("resources").join(APP_FILES)).map(|b| serde_json::from_slice(&b)) {
+    // decoded as `readFile(…, "utf8")` decodes: a bad byte is U+FFFD
+    match fs::read(install.join("resources").join(APP_FILES))
+        .map(|b| serde_json::from_str(&String::from_utf8_lossy(&b)))
+    {
         Ok(Ok(Value::Array(names))) => names.iter().filter_map(Value::as_str).map(str::to_lowercase).collect(),
         _ => HashSet::new(),
     }

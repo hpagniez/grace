@@ -62,12 +62,11 @@ impl Cancel {
     }
 
     fn stop(&self, why: Why) {
-        let request = {
-            let mut s = self.lock();
-            s.why.get_or_insert(why);
-            s.request.take()
-        };
-        drop(request); // closed outside the lock: the worker takes it to see why its call failed
+        let mut s = self.lock();
+        s.why.get_or_insert(why);
+        // closed under the lock: the worker, back from its call, waits for the close before it closes the connection
+        // and the session, so the request always closes first
+        drop(s.request.take());
     }
 
     fn stopped(&self) -> Option<Error> {
@@ -111,20 +110,26 @@ const CHUNK: usize = 64 * 1024;
 
 /// GETs `url` and gives each piece of a 2xx answer's body to `on`, until the body ends, `on` fails or `cancel` is
 /// called. `headers`: more header lines, `\r\n` between them, or none. No overall limit: a slow download must not
-/// fail; WinHTTP's own waits end a server that stops answering.
+/// fail; WinHTTP's own waits end a server that stops answering. Calls wait for each other: a check made during a
+/// download waits for it, and `get`'s limit counts the wait.
 pub fn stream(
     url: &str,
     headers: &str,
     cancel: &Cancel,
     mut on: impl FnMut(&[u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    // One request at a time in Grace: a cancel may close the request just after the worker took its handle for a
+    // call, which then runs on a closed handle and fails; but were another handle opened meanwhile, WinHTTP could
+    // give it the same value, and the call would act on that one. With one request at a time, none is.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let r = (|| {
         let url = sys::Url::parse(url)?;
         let session = sys::session()?;
         let connect = sys::connect(&session, &url)?;
         cancel.hold(sys::open_request(&connect, &url)?)?;
         let r = read(headers, cancel, &mut on);
-        // the request closes before its connection and session; once, here or in `stop`, whoever takes it
+        // the request closes before its connection and session; once, here or in `stop`, whoever takes it first
         drop(cancel.lock().request.take());
         r
     })();

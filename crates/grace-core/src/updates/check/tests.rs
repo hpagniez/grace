@@ -224,12 +224,26 @@ fn refuses_an_answer_past_the_cap() {
     assert_eq!(fetch_releases(&file(&dir, "fits.json", &fits), no_fetch), Ok(vec![]));
 }
 
+/// The client's errors as R2.5's reasons; an answer past `MAX` (the client's `TooBig`, `http::tests::get_stops_past_
+/// its_cap`) cannot be read.
 #[cfg(windows)]
 #[test]
-fn refuses_an_http_answer_past_the_cap() {
-    let _one = crate::updates::test_server::serial();
-    let url = format!("{}/big", crate::updates::test_server::base());
-    // the server sends 3 MiB; a cap of 1 MiB stops the read
-    let r = super::super::http::get(&url, "", LIMIT, 1 << 20);
-    assert!(matches!(r, Err(super::super::http::Error::TooBig)), "{r:?}");
+fn gives_the_r2_5_reason_for_each_of_the_clients_errors() {
+    use super::super::http::Error;
+    assert_eq!(reason(Error::TooBig), "GitHub's answer could not be read");
+    assert_eq!(reason(Error::Timeout), "GitHub did not answer in time");
+    assert_eq!(reason(Error::Status(500)), "GitHub answered 500");
+    assert_eq!(reason(Error::Cancelled), "GitHub could not be reached");
+    assert_eq!(
+        reason(Error::Failed(std::io::Error::other("x"))),
+        "GitHub could not be reached"
+    );
+}
+
+/// A bad byte decodes to U+FFFD, as `readFile(…, "utf8")` decodes it: the list still reads.
+#[test]
+fn reads_a_feed_with_a_byte_that_is_not_utf_8() {
+    let dir = tmp();
+    let f = file(&dir, "bad-byte.json", b"[{\"tag_name\":\"v\xff\"}]");
+    assert_eq!(fetch_releases(&f, no_fetch), Ok(vec![]));
 }
