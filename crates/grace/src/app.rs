@@ -13,8 +13,11 @@ use gpui::{App, AppContext as _, Context, Entity, Task};
 use grace_core::model::env::{ImportResult, PropertiesEdit};
 use grace_core::model::events::{AppEvent, DebugCommand, FileStep};
 use grace_core::model::tags::FilterState;
+use grace_core::model::updates::{UpdateProgress, UpdateView};
+use grace_core::model::version::Version;
 use grace_core::runner::{Runner, RunnerOptions};
 use grace_core::state::AppState;
+use grace_core::updates::SettingsPatch;
 
 use crate::seams::Seams;
 
@@ -75,6 +78,28 @@ pub trait Backend: Send + Sync + 'static {
     fn toggle_breakpoint(&self, file: &str, line: u32);
     /// The trend of the node `key` (the whole tree when None) over the stored runs of the environment picked now.
     fn trend(&self, key: Option<&str>) -> Vec<grace_core::model::trends::TrendPoint>;
+
+    // The updater's calls, `ipc.ts`'s. A backend with no updater does nothing, as the runner alone: P5's slice 7
+    // gives Grace one.
+
+    /// What the updater holds now; `None` with no updater.
+    fn updates(&self) -> Option<UpdateView> {
+        None
+    }
+    /// The install's step or failure shown now.
+    fn update_progress(&self) -> Option<UpdateProgress> {
+        None
+    }
+    /// Checks for releases; the updater sends what it found.
+    fn check_updates(&self) {}
+    fn set_update_settings(&self, _patch: SettingsPatch) {}
+    fn skip_update(&self, _version: Version) {}
+    /// Opens the version's release page.
+    fn whats_new(&self, _version: Version) {}
+    /// Installs a version; lasts as long as the install, so it is never queued before a run.
+    fn install_update(&self, _version: Version, _use_saved_data: bool) {}
+    /// Stops the install under way, or closes a failed one's message.
+    fn cancel_update(&self) {}
 }
 
 impl Backend for Runner {
