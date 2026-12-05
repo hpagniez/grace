@@ -63,11 +63,14 @@ mod win {
 
     pub fn main() {
         let exe = std::env::current_exe().unwrap();
-        let named_grace = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Grace.exe"));
-        match std::env::var(STAND_IN) {
-            Ok(mode) if named_grace => stand_in(&exe, &mode),
-            _ => harness(),
+        // a copy named Grace.exe is always a stand-in: one started without its mode quits, never runs the tests again
+        if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Grace.exe")) {
+            match std::env::var(STAND_IN) {
+                Ok(mode) => stand_in(&exe, &mode),
+                Err(_) => std::process::exit(2),
+            }
         }
+        harness();
     }
 
     // ---- the stand-in Grace ----
@@ -371,6 +374,12 @@ mod win {
             self.wait(pid);
         }
 
+        /// `update-result.json` as the script wrote it, every key: `take_result` reads a missing `reverted` as false and
+        /// fills in `updates`.
+        fn raw_result(&self) -> serde_json::Value {
+            serde_json::from_str(&read(&self.data, "update-result.json")).unwrap()
+        }
+
         /// `update-result.json`, read with `take_result`, which deletes it.
         fn result(&self) -> SwitchResult {
             let text = fs::read_to_string(self.data.join("update-result.json")).ok();
@@ -439,6 +448,13 @@ mod win {
         assert_eq!(read(&t.install, "v.txt"), RC6);
         assert_eq!(read(&t.old(), "v.txt"), RC5);
         assert!(!t.staging.join("app").exists());
+        assert_eq!(
+            t.raw_result(),
+            serde_json::json!({
+                "from": RC5, "to": RC6, "rollback": false, "ok": true, "reverted": false, "error": null,
+                "updates": updates(),
+            })
+        );
         assert_eq!(
             t.result(),
             SwitchResult {
@@ -739,6 +755,13 @@ mod win {
         assert_eq!(read(&t.data, "settings.json"), SETTINGS);
         assert!(t.data.join(r"projects\p\runs\r\run.json").exists());
         assert_eq!(
+            t.raw_result(),
+            serde_json::json!({
+                "from": RC5, "to": RC6, "rollback": false, "ok": false, "reverted": true,
+                "error": "1.0.0-rc.6 didn't start within 2 minutes", "updates": updates(),
+            })
+        );
+        assert_eq!(
             t.result(),
             SwitchResult {
                 from: RC5.into(),
@@ -867,15 +890,17 @@ function Get-Process {{
         );
     }
 
-    /// Not in the TypeScript tests: Grace's Java runs in a job that ends with Grace (`karate::process`), and Grace
-    /// itself may run in one (some terminals, CI). The script must outlive it: the Grace that hands over runs here in a
-    /// job that kills what is in it when closed, and the job is closed once the script has started.
-    fn outlives_the_job_of_the_grace_that_hands_over(t: &T) {
+    /// A job that kills what is in it when closed; `breakaway` lets a process started from it leave it.
+    fn job(breakaway: bool) -> HANDLE {
+        let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if breakaway {
+            flags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        }
         // SAFETY: plain Win32 calls on a handle made here; `info` lives across the call that reads it.
-        let job = unsafe {
+        unsafe {
             let job = CreateJobObjectW(None, PCWSTR::null()).unwrap();
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            info.BasicLimitInformation.LimitFlags = flags;
             SetInformationJobObject(
                 job,
                 JobObjectExtendedLimitInformation,
@@ -884,7 +909,12 @@ function Get-Process {{
             )
             .unwrap();
             job
-        };
+        }
+    }
+
+    /// Starts the Grace that hands over in `job`, before it starts anything, and lets it start the switch. Returns
+    /// the script's id and whether the script is in `job`.
+    fn hand_over_in(t: &T, job: HANDLE) -> (u32, bool) {
         let mut grace = Command::new(t.install.join("Grace.exe"))
             .current_dir(&t.install)
             .env_clear()
@@ -897,9 +927,8 @@ function Get-Process {{
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        // SAFETY: both handles are open: the job's until closed below, the child's while `grace` lives.
+        // SAFETY: both handles are open: the job's until the caller closes it, the child's while `grace` lives.
         unsafe { AssignProcessToJobObject(job, HANDLE(grace.as_raw_handle())) }.unwrap();
-        // in the job before it starts anything
         writeln!(grace.stdin.take().unwrap(), "go").unwrap();
         let mut said = String::new();
         BufReader::new(grace.stdout.take().unwrap())
@@ -912,16 +941,32 @@ function Get-Process {{
         let mut in_job = BOOL(0);
         // SAFETY: both handles are open; `in_job` outlives the call.
         unsafe { IsProcessInJob(script.0, Some(job), &mut in_job) }.unwrap();
-        assert!(
-            !in_job.as_bool(),
-            "the script is in the job of the Grace that started it"
-        );
+        (pid, in_job.as_bool())
+    }
+
+    /// Not in the TypeScript tests: Grace's Java runs in a job that ends with Grace (`karate::process`), and Grace
+    /// itself may run in one (some terminals, CI). The script must outlive it: the Grace that hands over runs here in a
+    /// job that kills what is in it when closed, and the job is closed once the script has started.
+    fn outlives_the_job_of_the_grace_that_hands_over(t: &T) {
+        let job = job(true);
+        let (pid, in_job) = hand_over_in(t, job);
+        assert!(!in_job, "the script is in the job of the Grace that started it");
         // SAFETY: the job's handle is closed once, here: it kills the Grace that handed over.
         unsafe { CloseHandle(job) }.unwrap();
         t.wait(pid);
         let r = t.result();
         assert_eq!((r.ok, r.error), (true, None));
         assert_eq!(read(&t.install, "v.txt"), RC6);
+    }
+
+    /// Not in the TypeScript tests: in a job that forbids leaving it, the script still starts, inside that job.
+    fn starts_in_a_job_that_forbids_leaving_it(t: &T) {
+        let job = job(false);
+        let (pid, in_job) = hand_over_in(t, job);
+        assert!(in_job);
+        // SAFETY: the job's handle is closed once, here: it ends the Grace that handed over and the script with it.
+        unsafe { CloseHandle(job) }.unwrap();
+        assert!(ended(pid, Duration::from_secs(10)));
     }
 
     // ---- the harness ----
@@ -1033,14 +1078,37 @@ function Get-Process {{
             "outlives the job of the Grace that hands over",
             outlives_the_job_of_the_grace_that_hands_over,
         ),
+        (
+            "starts in a job that forbids leaving it",
+            starts_in_a_job_that_forbids_leaving_it,
+        ),
     ];
 
     /// Runs the tests one at a time, those whose name holds the first argument that is not a flag; `--list` lists
     /// them as libtest does.
     fn harness() {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        let filter = args.iter().find(|a| !a.starts_with('-')).cloned().unwrap_or_default();
-        let tests: Vec<&Test> = TESTS.iter().filter(|(name, _)| name.contains(&filter)).collect();
+        // libtest's filter, `--skip <name>` and `--exact`; the value of `--format`, `--test-threads` and the like is no filter
+        let mut filters = Vec::new();
+        let mut skips = Vec::new();
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--skip" => skips.extend(it.next().cloned()),
+                "--format" | "--test-threads" | "--color" | "-Z" | "--logfile" | "--report-time" => {
+                    it.next();
+                }
+                _ if !a.starts_with('-') => filters.push(a.clone()),
+                _ => {}
+            }
+        }
+        let exact = args.iter().any(|a| a == "--exact");
+        let matches = |name: &str, f: &String| if exact { name == f } else { name.contains(f.as_str()) };
+        let tests: Vec<&Test> = TESTS
+            .iter()
+            .filter(|(name, _)| filters.is_empty() || filters.iter().any(|f| matches(name, f)))
+            .filter(|(name, _)| !skips.iter().any(|s| matches(name, s)))
+            .collect();
         if args.iter().any(|a| a == "--list") {
             for (name, _) in &tests {
                 println!("{name}: test");
