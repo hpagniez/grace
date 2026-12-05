@@ -29,11 +29,13 @@ sha2 = "=0.11.1"
 sha1_smol = "=1.0.1"
 
 # Windows' side of the platform seams (migration guide R5.3): DPAPI for the current user (secrets.rs); the job object,
-# the priority class and a process's executable (karate/process.rs); `ReadDirectoryChangesW` (watch.rs). The version
-# GPUI's Windows backend links, with features it already compiles, so the exe gains no second copy.
+# the priority class and a process's executable (karate/process.rs); `ReadDirectoryChangesW` (watch.rs); WinHTTP
+# (updates/http.rs). The version GPUI's Windows backend links, so the exe gains no second copy; with features it
+# already compiles, but `Win32_Networking_WinHttp`, the updater's (P5 plan, Redesigns, `updates` (HTTP)).
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.62.2", features = [
   "Win32_Foundation",
+  "Win32_Networking_WinHttp",
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_IO",

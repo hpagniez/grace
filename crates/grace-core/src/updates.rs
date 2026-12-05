@@ -1,0 +1,9 @@
+//! The updater (docs/specs/2026-10-28-app-updates.md, ADR 0019), ported from `src/main/updates` in phase P5
+//! (docs/plans/2026-12-04-gpui-p5-updates-release.md). Windows only as shipped; the parts that need no Windows call
+//! build and are tested on both systems (P5 plan, porting rule 4).
+pub mod check;
+#[cfg(windows)]
+pub mod http;
+
+#[cfg(all(test, windows))]
+mod test_server;
