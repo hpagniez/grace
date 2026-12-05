@@ -388,12 +388,16 @@ impl App {
 
     /// Starts Grace on an existing data folder.
     pub fn launch_in(data: PathBuf, env: &[(&str, &str)]) -> Result<App> {
-        let exe = grace_exe();
+        Self::launch_exe(&grace_exe(), data, env)
+    }
+
+    /// Starts the Grace at `exe`, a copy of the build laid out as an install, on an existing data folder.
+    pub fn launch_exe(exe: &Path, data: PathBuf, env: &[(&str, &str)]) -> Result<App> {
         #[cfg(target_os = "linux")]
         atspi_driver::prepare()?;
         #[cfg(windows)]
         uia_driver::prepare()?;
-        let mut cmd = Command::new(&exe);
+        let mut cmd = Command::new(exe);
         cmd.env("GRACE_USER_DATA", &data)
             .env("GRACE_E2E_SCREEN", "other")
             .env("GRACE_E2E_SEAMS", seams_file(&data));

@@ -238,6 +238,13 @@ impl Render for GraceWindow {
             if probe::on() {
                 window.on_next_frame(|_, _| probe::mark("first_frame"));
             }
+            // R10.6: the switch script keeps this version only once its window has shown
+            if let Some(crate::updates::MarkStarted(dir)) = cx.try_global::<crate::updates::MarkStarted>() {
+                let dir = dir.clone();
+                window.on_next_frame(move |_, _| {
+                    grace_core::updates::startup::mark_started(&dir, crate::updates::VERSION)
+                });
+            }
         }
         let tips = self
             .tips

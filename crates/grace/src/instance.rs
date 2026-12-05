@@ -124,6 +124,26 @@ mod tests {
         assert!(matches!(start(&b).unwrap(), Start::Primary(_)));
     }
 
+    /// A restore copies a backup's `instance.lock` and `instance.port`, which the script's skip list (Chromium's names)
+    /// does not know: the copies hold no lock, and the port they name is no Grace's (P5 plan, Traps).
+    #[test]
+    fn a_start_on_a_lock_and_port_copied_from_a_backup_takes_the_folder() {
+        let backup = folder("backup");
+        let Start::Primary(saved) = start(&backup).unwrap() else {
+            panic!("the backed-up Grace had the folder")
+        };
+        let dir = folder("restored");
+        fs::create_dir_all(&dir).unwrap();
+        // copied while that Grace ran, as a backup is
+        for name in ["instance.lock", "instance.port"] {
+            fs::copy(backup.join(name), dir.join(name)).unwrap();
+        }
+        drop(saved);
+        let Start::Primary(_restored) = start(&dir).unwrap() else {
+            panic!("the restored folder's copies stopped a start")
+        };
+    }
+
     #[test]
     fn the_folder_is_free_again_once_the_first_grace_is_gone() {
         let dir = folder("gone");

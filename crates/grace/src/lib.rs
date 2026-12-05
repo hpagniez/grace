@@ -39,6 +39,7 @@ pub mod tooltip;
 pub mod tree;
 pub mod trends;
 pub mod ui;
+pub mod updates;
 pub mod variables;
 pub mod window;
 
@@ -80,14 +81,24 @@ fn seams() -> Arc<dyn seams::Seams> {
     Arc::new(seams::Platform)
 }
 
-/// Grace's start (`main.ts`): one Grace per data folder; the Java a crash left behind killed and the leftovers of
-/// runs removed; the window in the saved Appearance and bounds; the last project reopened.
+/// Grace's start (`main.ts`): none while a switch replaces this install; one Grace per data folder; the Java a crash
+/// left behind killed and the leftovers of runs removed; the window in the saved Appearance and bounds; the last
+/// project reopened; then, packaged, `started` once the window shows and the leftovers of an ended switch removed.
 pub fn run() {
     probe::init();
     let Some(data_dir) = grace_core::paths::data_dir() else {
         eprintln!("Grace has no data folder: set GRACE_USER_DATA or APPDATA");
         std::process::exit(1);
     };
+    // only a packaged Grace reads what a switch leaves: a cargo build never looks beside its folder
+    let install = updates::install_dir().filter(|d| updates::packaged(d));
+    #[cfg(windows)]
+    if install
+        .as_deref()
+        .is_some_and(|d| updates::must_quit(d, updates::VERSION))
+    {
+        updates::quit_for_the_switch();
+    }
     let primary = match instance::start(&data_dir) {
         Ok(instance::Start::Primary(p)) => Some(p),
         Ok(instance::Start::Secondary) => return, // the first Grace comes to the front instead
@@ -105,8 +116,14 @@ pub fn run() {
         init(cx);
         // before the window, so its first frame is in the saved theme (premium UI R8.3)
         cx.set_global(theme::SavedAppearance(appearance));
+        if let Some(dir) = &install {
+            cx.set_global(updates::MarkStarted(dir.clone()));
+        }
         let grace = app::new_app(data_dir.clone(), vendor, seams(), cx);
         let handle = window::open(grace.clone(), data_dir, cx);
+        if let Some(dir) = install {
+            updates::remove_leftovers(dir);
+        }
         if let Some(primary) = primary {
             let (tx, rx) = async_channel::unbounded::<()>();
             primary.listen(move || {
