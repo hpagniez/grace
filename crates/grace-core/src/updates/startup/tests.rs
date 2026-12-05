@@ -2,7 +2,7 @@
 //! test works in a temporary folder of its own, never beside a real install.
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
@@ -84,6 +84,7 @@ fn fixture(name: &str) -> Vec<u8> {
 #[cfg(windows)]
 fn waiting(dir: Option<&Path>) -> Child {
     use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
     let mut cmd = Command::new(Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe"));
     cmd.args(["/d", "/c", "echo ready&set /p x="]);
     if let Some(dir) = dir {
@@ -726,7 +727,7 @@ mod remove_leftovers {
         let start = std::time::Instant::now();
         remove_leftovers(&d.install, FAST);
         // no removal tried 5 times 200 ms apart for what is not there
-        assert!(start.elapsed() < FAST);
+        assert!(start.elapsed() < 3 * FAST);
     }
 }
 

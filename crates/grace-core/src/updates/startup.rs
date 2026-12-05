@@ -37,7 +37,7 @@ pub struct SwitchResult {
 /// How long the leftovers wait for a running script before leaving them for the next start.
 pub const LEFTOVERS_WAIT: Duration = Duration::from_secs(3 * 60);
 
-// The script writes `switching` non-atomically, so an empty or unreadable one counts for 30 s. One older than 30 min is
+// The script writes `switching` non-atomically, so an empty one, or one that names no id, counts for 30 s; one that cannot be read counts for nothing, as in `startup.ts`. One older than 30 min is
 // never a running script (its longest run is far shorter): a killed script's id may since belong to another process.
 const EMPTY_FILE: Duration = Duration::from_secs(30);
 const STALE_FILE: Duration = Duration::from_secs(30 * 60);
@@ -79,8 +79,8 @@ fn alive(pid: u32) -> bool {
         return false;
     };
     // SAFETY: signal 0 sends nothing: `kill` only checks that the process exists and may be signalled.
-    unsafe { libc::kill(pid, 0) == 0 }
-    || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    let sent = unsafe { libc::kill(pid, 0) == 0 };
+    sent || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// Waits up to `limit` for the process `pid` to end. Windows waits on its handle; elsewhere, and for a process Grace

@@ -109,7 +109,7 @@ fn a_stale_switch_never_stops_a_start() {
     assert!(must_quit(&i.dir, VERSION));
     i.age(MINUTE);
     assert!(!must_quit(&i.dir, VERSION));
-    // a file that cannot be read, past its 30 s
+    // a file that names no id, past its 30 s
     let i = Install::new(true, OTHER, "\u{fffd}garbage");
     i.age(MINUTE);
     assert!(!must_quit(&i.dir, VERSION));
