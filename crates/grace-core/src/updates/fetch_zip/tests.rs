@@ -84,10 +84,12 @@ mod download {
         let _one = serial();
         let t = tmp();
         let dest = t.path().join("too big.zip");
-        assert_eq!(
-            get("/ok", &dest, SIZE - 1).unwrap_err(),
-            "The download is bigger than the release says"
-        );
+        let mut seen = Vec::new();
+        let url = format!("{}/ok", base());
+        let r = download(&url, &dest, SIZE - 1, &http::Cancel::default(), |n| seen.push(n));
+        assert_eq!(r.unwrap_err(), "The download is bigger than the release says");
+        // the piece that goes past the size is neither written nor reported
+        assert!(seen.iter().all(|n| *n < SIZE), "{seen:?}");
         assert!(!dest.exists());
         get("/ok", &dest, SIZE).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), RELEASES);
@@ -209,7 +211,8 @@ mod unpack {
             .unwrap();
         assert!(String::from_utf8_lossy(&list.stdout).contains("../f.txt"));
         let dir = t.path().join("evil target").join("inner");
-        let _ = unpack(&evil, &dir);
+        let e = unpack(&evil, &dir).unwrap_err();
+        assert!(e.starts_with("Unpacking failed: "), "{e}");
         assert!(!t.path().join("evil target").join("f.txt").exists());
     }
 

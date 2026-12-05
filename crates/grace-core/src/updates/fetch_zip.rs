@@ -100,7 +100,10 @@ pub fn unpack(zip: &Path, dir: &Path) -> Result<(), String> {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(failed(match stderr.trim() {
-            "" => format!("tar ended with {}", out.status),
+            "" => match out.status.code() {
+                Some(code) => format!("tar exited with code {code}"),
+                None => "tar was ended".into(),
+            },
             why => why.to_owned(),
         }));
     }
