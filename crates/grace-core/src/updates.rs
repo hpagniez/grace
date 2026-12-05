@@ -2,6 +2,7 @@
 //! (docs/plans/2026-12-04-gpui-p5-updates-release.md). Windows only as shipped; the parts that need no Windows call
 //! build and are tested on both systems (P5 plan, porting rule 4).
 pub mod check;
+pub mod fetch_zip;
 #[cfg(windows)]
 pub mod http;
 pub mod preflight;
