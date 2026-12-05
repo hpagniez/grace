@@ -42,6 +42,21 @@ fn says_so_when_java_runs_out_of_memory_and_the_next_run_does_not() {
     assert_eq!(t.count("notice"), notices);
 }
 
+// Not in the TypeScript, which polled `isBusy`: auto-update's wait (P5 plan, Redesigns, `updates` (waits)).
+#[test]
+fn wait_idle_returns_when_the_runner_turns_idle_or_at_its_limit() {
+    let t = setup();
+    let clean = fixture("clean");
+    t.runner.open(&clean.root).unwrap();
+    assert!(t.runner.wait_idle(Duration::ZERO));
+    let run = t.bg(|r| r.run("d:"));
+    until(|| t.runner.is_busy());
+    assert!(!t.runner.wait_idle(Duration::from_millis(10)), "still running");
+    assert!(t.runner.wait_idle(Duration::from_secs(120)));
+    assert!(!t.runner.is_busy());
+    run.join().unwrap().unwrap();
+}
+
 #[test]
 fn runs_all_with_live_progress() {
     let t = setup();

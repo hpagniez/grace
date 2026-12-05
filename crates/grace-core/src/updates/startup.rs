@@ -216,7 +216,7 @@ fn real_dir(path: &Path) -> bool {
 
 /// Removes `path`, a folder with all it holds or anything else, tried `TRIES` times `TRY_DELAY` apart. A link is
 /// removed, never what it points to (`remove_dir_all` does not follow one). Done when nothing is there.
-fn remove(path: &Path) -> io::Result<()> {
+pub(super) fn remove(path: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
         let r = match fs::symlink_metadata(path) {
