@@ -22,8 +22,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    # a release build of GPUI Grace without a warm cache takes most of it
-    timeout-minutes: 60
+    # a release build of GPUI Grace without a warm cache takes most of an hour
+    timeout-minutes: ${{ inputs.app == 'gpui' && 60 || 30 }}
     defaults:
       run:
         shell: bash
