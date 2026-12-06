@@ -1,16 +1,21 @@
-//! What a packaged Grace does at start about a switch (app updates R10.6): it writes `started` once its window shows,
-//! only for the version the switch installs. The e2e build is copied into a temporary folder and laid out as an
-//! install, `resources\app-files.json` beside `Grace.exe`, with the staging folder a switch leaves beside it. Windows
-//! only, where the updater runs. These tests start the app, so they are ignored by `cargo test --workspace`;
-//! `scripts/e2e-gpui.sh` runs them.
-#![cfg(windows)]
-
+//! The updater's part of the window at start (app updates R2 to R4, R10.7): the status bar's version and marker, the
+//! startup modal, the last switch's result and the check's requests. The e2e build is not packaged (R13.1): it checks
+//! and shows, never installs, and reads `GRACE_UPDATE_FEED`, a file or a server on 127.0.0.1; a test that gives none
+//! reads an empty feed, never GitHub (`App::launch`). The packaged tests, that a copy of the build laid out as an
+//! install writes `started` once its window shows (R10.6), run on Windows only, where the updater ships. These tests
+//! start the app, so they are ignored by `cargo test --workspace`; `scripts/e2e-gpui.sh` runs them.
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use grace_e2e::{App, Node, fresh_data_dir, grace_exe};
+use grace_e2e::updates::feed_file;
+use grace_e2e::{App, Key, Node, Role, fresh_data_dir, project};
 use serde_json::{Value, json};
+
+const WAIT: Duration = Duration::from_secs(30);
+const FEED: &str = "GRACE_UPDATE_FEED";
+const RC99: [(&str, bool); 1] = [("1.0.0-rc.99", true)];
+const PACKAGED_ONLY: &str = "Updates install only in the packaged app";
 
 /// The version the e2e build runs as: `package.json`'s, which `build.rs` gives it.
 fn version() -> String {
@@ -19,87 +24,384 @@ fn version() -> String {
     package["version"].as_str().unwrap().to_owned()
 }
 
-/// A temporary folder holding `Grace\` (the build and its file list) and `Grace.update\` with a plan to `to`; removed
-/// when dropped.
-struct Install {
-    root: PathBuf,
-    dir: PathBuf,
-    staging: PathBuf,
+fn feed(releases: &[(&str, bool)]) -> String {
+    feed_file(releases).to_string_lossy().into_owned()
 }
 
-impl Install {
-    fn new(to: &str) -> Install {
-        // a fresh folder, unique as a data folder is: never under `target\`, where `Get-Grace` would match a build
-        let root = fresh_data_dir().unwrap();
-        let dir = root.join("Grace");
-        let staging = root.join("Grace.update");
-        fs::create_dir_all(dir.join("resources")).unwrap();
-        fs::copy(grace_exe(), dir.join("Grace.exe")).unwrap();
-        fs::write(
-            dir.join("resources").join("app-files.json"),
-            r#"["Grace.exe","resources"]"#,
-        )
-        .unwrap();
-        fs::create_dir(&staging).unwrap();
-        fs::write(
-            staging.join("plan.json"),
-            json!({ "to": to, "installDir": dir }).to_string(),
-        )
-        .unwrap();
-        Install { root, dir, staging }
-    }
-
-    fn started(&self) -> bool {
-        self.staging.join("started").exists()
-    }
-
-    /// The copy started on a data folder that never checks for updates.
-    fn launch(&self) -> App {
-        let data = fresh_data_dir().unwrap();
-        fs::write(
-            data.join("settings.json"),
-            json!({ "updates": { "checkAtStartup": false } }).to_string(),
-        )
-        .unwrap();
-        App::launch_exe(&self.dir.join("Grace.exe"), data, &[]).unwrap()
-    }
+fn marker_name() -> String {
+    format!("Grace {}, 1.0.0-rc.99 available", version())
 }
 
-impl Drop for Install {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+fn has(tree: &Node, role: Role, name: &str) -> bool {
+    tree.find(&role, name).is_some()
+}
+
+/// The startup modal is up: its two buttons are in the tree.
+fn modal_up(tree: &Node) -> bool {
+    has(tree, Role::Button, "Update and restart") && has(tree, Role::Button, "Skip this version")
+}
+
+fn modal_gone(tree: &Node) -> bool {
+    !has(tree, Role::Button, "Update and restart") && !has(tree, Role::Button, "Skip this version")
+}
+
+/// The saved `updates` key of `settings.json`.
+fn saved(app: &App) -> Value {
+    app.settings()["updates"].clone()
+}
+
+/// A data folder holding the result of a switch, as the script writes it.
+fn after_a_switch(result: Value) -> PathBuf {
+    let data = fresh_data_dir().unwrap();
+    fs::write(data.join("update-result.json"), result.to_string()).unwrap();
+    data
+}
+
+fn updated_to(to: &str) -> Value {
+    json!({ "from": "1.0.0-rc.2", "to": to, "rollback": false, "ok": true, "reverted": false, "error": null, "updates": null })
+}
+
+/// Waits a while for what must not happen: the check has no signal of its own that it ended and found nothing. A
+/// bounded wait for an absence is the only way to see one; each test first waits for a positive sign that the window
+/// is up.
+fn nothing_appears(app: &App, what: &str, absent: impl Fn(&Node) -> bool) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        assert!(absent(&app.tree().unwrap()), "{what}");
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
-/// Grace's own root is in the window: its first frame has shown.
-fn shown(tree: &Node) -> bool {
-    tree.children.iter().any(|c| c.all().iter().any(|n| n.name == "Grace"))
-}
-
+/// E-updates-01: the status bar shows the version on every view (R3.1).
 #[test]
 #[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
-fn a_packaged_grace_writes_started_once_its_window_shows() {
-    let install = Install::new(&version());
-    // the switch runs, as it does while it waits for the new version: this test's own process stands in for the
-    // script, so the leftovers wait and the staging folder stays
-    fs::write(install.staging.join("switching"), std::process::id().to_string()).unwrap();
-    let app = install.launch();
-    app.wait_for("the window", Duration::from_secs(30), shown).unwrap();
-    app.wait_until("started", Duration::from_secs(15), || install.started())
+fn the_status_bar_shows_the_version_on_every_view() {
+    let name = format!("Grace {}", version());
+    let dir = project("clean").unwrap();
+    let app = App::launch().unwrap();
+    app.wait_for("the version on the home screen", WAIT, |t| has(t, Role::Button, &name))
         .unwrap();
-    drop(app);
+    assert!(has(&app.tree().unwrap(), Role::Button, "Settings"));
+    app.stop();
+    let app = App::launch_with_settings(&json!({ "lastProject": dir.to_string_lossy() }), &[]).unwrap();
+    let tree = app
+        .wait_for("the project and the version", WAIT, |t| {
+            has(t, Role::Button, &name) && t.all().iter().any(|n| n.name.starts_with("tests, "))
+        })
+        .unwrap();
+    assert!(!tree.all().iter().any(|n| n.name.ends_with(" available")), "no marker");
+    app.press_named(Role::Button, "Settings").unwrap();
+    app.wait_for("the version under the Settings page", WAIT, |t| {
+        has(t, Role::Button, &name) && has(t, Role::Button, "Back")
+    })
+    .unwrap();
 }
 
+/// E-updates-02: out of date on the pre-release channel shows the marker (R3.2).
 #[test]
 #[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
-fn a_packaged_grace_another_version_is_switching_to_writes_no_started() {
-    let install = Install::new("0.0.1");
-    // no `switching`, which would make this Grace quit (R10.9): a file of someone else's keeps the staging folder
-    // from the leftovers' removal, so a `started` would stay to be seen
-    fs::write(install.staging.join("notes.txt"), "mine").unwrap();
-    let mut app = install.launch();
-    app.wait_for("the window", Duration::from_secs(30), shown).unwrap();
-    app.close_and_wait().unwrap();
-    assert!(!install.started());
-    assert!(install.staging.join("plan.json").exists());
+fn out_of_date_on_the_pre_release_channel_shows_the_marker() {
+    let app = App::launch_with(&[(FEED, &feed(&RC99))]).unwrap();
+    app.wait_for("the marker", WAIT, |t| has(t, Role::Button, &marker_name()))
+        .unwrap();
+    // the startup modal makes the page inert: close it first (Escape saves nothing)
+    app.wait_for("the modal", WAIT, modal_up).unwrap();
+    app.key(Key::Escape).unwrap();
+    let tree = app.wait_for("the modal gone", WAIT, modal_gone).unwrap();
+    // e2e runs a build that is not packaged (R13.1)
+    let update = tree.find(&Role::Button, "Update").expect("Update").clone();
+    // On Linux the pinned AccessKit adapter drops a button's disabled state: a test there reads the tooltip only
+    if cfg!(windows) {
+        assert!(!update.states.enabled, "Update is off");
+    }
+    // a disabled button still explains itself
+    app.hover(&update).unwrap();
+    app.wait_for_node(Role::Tooltip, PACKAGED_ONLY).unwrap();
+}
+
+/// E-updates-03: the startup check reads an http feed once (R2.1). Windows only: the client is WinHTTP.
+#[cfg(windows)]
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn the_startup_check_reads_an_http_feed_once() {
+    let server = grace_e2e::updates::FeedServer::start(&RC99);
+    let app = App::launch_with(&[(FEED, &server.url)]).unwrap();
+    app.wait_for("the marker", WAIT, |t| has(t, Role::Button, &marker_name()))
+        .unwrap();
+    assert_eq!(server.requests(), 1);
+}
+
+/// E-updates-04: the last switch's result shows as a notice once the window is ready (R10.7), and is deleted. AU-22
+/// and AU-23 end with it: a failed switch that went back says so, and remembers the version as failed.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn the_last_switchs_result_shows_as_a_notice_once_the_window_is_ready() {
+    let data = after_a_switch(updated_to(&version()));
+    let app = App::launch_in(data.clone(), &[]).unwrap();
+    app.wait_for_node(Role::Status, &format!("Updated to {}.", version()))
+        .unwrap();
+    assert!(!data.join("update-result.json").exists(), "applied once");
+    app.stop();
+
+    // AU-22, AU-23: the switch failed and went back to the old version
+    let failed = json!({
+        "from": version(), "to": "1.0.0-rc.99", "rollback": false, "ok": false, "reverted": true,
+        "error": "the copy failed", "updates": null,
+    });
+    let app = App::launch_in(after_a_switch(failed), &[]).unwrap();
+    app.wait_for_node(
+        Role::Status,
+        &format!(
+            "Couldn't switch to 1.0.0-rc.99: the copy failed. You are still on {}.",
+            version()
+        ),
+    )
+    .unwrap();
+    app.wait_until("the failed version saved", WAIT, || {
+        saved(&app)["failed"] == "1.0.0-rc.99"
+    })
+    .unwrap();
+}
+
+/// E-updates-05: the last switch's result outlasts the last project's reopening (R10.7).
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn the_last_switchs_result_outlasts_the_last_projects_reopening() {
+    let dir = project("clean").unwrap();
+    let data = after_a_switch(updated_to(&version()));
+    fs::write(
+        data.join("settings.json"),
+        json!({ "lastProject": dir.to_string_lossy() }).to_string(),
+    )
+    .unwrap();
+    let app = App::launch_in(data, &[]).unwrap();
+    app.wait_for("the project", WAIT, |t| {
+        t.all().iter().any(|n| n.name.starts_with("tests, "))
+    })
+    .unwrap();
+    app.wait_for_node(Role::Status, &format!("Updated to {}.", version()))
+        .unwrap();
+}
+
+/// E-updates-07: skipping a version keeps the marker but not the modal (R4.3).
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn skipping_a_version_keeps_the_marker_but_not_the_modal() {
+    let env = [(FEED, feed(&RC99))];
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let first = App::launch_with(&env).unwrap();
+    let tree = first.wait_for("the modal", WAIT, modal_up).unwrap();
+    assert!(
+        has(&tree, Role::Other("Heading".into()), "Grace 1.0.0-rc.99 is available")
+            || tree.all().iter().any(|n| n.name == "Grace 1.0.0-rc.99 is available")
+    );
+    assert!(
+        tree.all().iter().any(|n| n.name
+            == format!(
+                "You have {}. Download: 219 MB. Your data is backed up before Grace restarts.",
+                version()
+            )),
+        "{}",
+        tree.dump()
+    );
+    // A dialog in a window that is not the active one never takes the focus (#301), and under Xvfb no click has made
+    // this one active: the focus is proved on Windows here, and headless by `update_modal::tests`
+    if cfg!(windows) {
+        first
+            .wait_for("Update and restart focused", WAIT, |t| {
+                t.find(&Role::Button, "Update and restart")
+                    .is_some_and(|b| b.states.focused)
+            })
+            .unwrap();
+    }
+    first.press_named(Role::Button, "Skip this version").unwrap();
+    first.wait_for("the modal gone", WAIT, modal_gone).unwrap();
+    first
+        .wait_until("the skip saved", WAIT, || saved(&first)["skipped"] == "1.0.0-rc.99")
+        .unwrap();
+    let again = first.relaunch(&env).unwrap();
+    again
+        .wait_for("the marker", WAIT, |t| has(t, Role::Button, &marker_name()))
+        .unwrap();
+    nothing_appears(&again, "no modal for a skipped version", modal_gone);
+}
+
+/// E-updates-08: a newer version after a skip shows the modal again.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn a_newer_version_after_a_skip_shows_the_modal_again() {
+    let rc98 = feed(&[("1.0.0-rc.98", true)]);
+    let first = App::launch_with(&[(FEED, &rc98)]).unwrap();
+    first.wait_for("the modal", WAIT, modal_up).unwrap();
+    first.press_named(Role::Button, "Skip this version").unwrap();
+    first
+        .wait_until("the skip saved", WAIT, || saved(&first)["skipped"] == "1.0.0-rc.98")
+        .unwrap();
+    let again = first.relaunch(&[(FEED, &feed(&RC99))]).unwrap();
+    again.wait_for("the modal", WAIT, modal_up).unwrap();
+    again
+        .wait_for_node(Role::Other("Heading".into()), "Grace 1.0.0-rc.99 is available")
+        .ok();
+}
+
+/// E-updates-09: closing the modal without a choice asks again (R4.5).
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn closing_the_modal_without_a_choice_asks_again() {
+    let rc99 = feed(&RC99);
+    let first = App::launch_with(&[(FEED, &rc99)]).unwrap();
+    first.wait_for("the modal", WAIT, modal_up).unwrap();
+    first
+        .press_named(Role::CheckBox, "Update automatically at startup from now on")
+        .unwrap(); // ticked, but nothing is saved
+    first
+        .wait_for("the box ticked", WAIT, |t| {
+            t.find(&Role::CheckBox, "Update automatically at startup from now on")
+                .is_some_and(|b| b.states.checked)
+        })
+        .unwrap();
+    first.key(Key::Escape).unwrap();
+    // the marker stays: the version is out, only the question is closed
+    let tree = first.wait_for("the modal gone", WAIT, modal_gone).unwrap();
+    assert!(has(&tree, Role::Button, &marker_name()));
+    let saved = saved(&first);
+    assert_eq!(
+        (saved["skipped"].clone(), saved["autoUpdate"].as_bool().unwrap_or(false)),
+        (Value::Null, false)
+    );
+    let again = first.relaunch(&[(FEED, &rc99)]).unwrap();
+    let tree = again.wait_for("the modal", WAIT, modal_up).unwrap();
+    assert!(
+        tree.find(&Role::CheckBox, "Update automatically at startup from now on")
+            .is_some_and(|b| !b.states.checked)
+    );
+}
+
+/// E-updates-10: a failed check is quiet (R2.5): no modal, no marker, no notice.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn a_failed_check_is_quiet() {
+    let missing = fresh_data_dir().unwrap().join("missing.json");
+    let app = App::launch_with(&[(FEED, &missing.to_string_lossy())]).unwrap();
+    let name = format!("Grace {}", version());
+    app.wait_for("the version", WAIT, |t| has(t, Role::Button, &name))
+        .unwrap();
+    nothing_appears(&app, "a failed check says nothing", |t| {
+        modal_gone(t)
+            && !t.all().iter().any(|n| n.name.ends_with(" available"))
+            && !t
+                .all()
+                .iter()
+                .any(|n| matches!(n.role, Role::Status | Role::Other(_)) && n.name.starts_with("Couldn't"))
+    });
+}
+
+/// E-updates-16: no network when the startup check is off (R2.3). Windows only: it counts an HTTP feed's requests.
+/// Check for updates, on the Settings page, is slice 8's.
+#[cfg(windows)]
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn no_network_when_the_startup_check_is_off() {
+    let server = grace_e2e::updates::FeedServer::start(&RC99);
+    let app = App::launch_with_settings(
+        &json!({ "updates": { "checkAtStartup": false } }),
+        &[(FEED, &server.url)],
+    )
+    .unwrap();
+    let name = format!("Grace {}", version());
+    app.wait_for("the version", WAIT, |t| has(t, Role::Button, &name))
+        .unwrap();
+    nothing_appears(&app, "no marker", |t| !has(t, Role::Button, &marker_name()));
+    assert_eq!(server.requests(), 0);
+}
+
+#[cfg(windows)]
+mod packaged {
+    use super::*;
+    use grace_e2e::grace_exe;
+
+    /// A temporary folder holding `Grace\` (the build and its file list) and `Grace.update\` with a plan to `to`; removed
+    /// when dropped.
+    struct Install {
+        root: PathBuf,
+        dir: PathBuf,
+        staging: PathBuf,
+    }
+
+    impl Install {
+        fn new(to: &str) -> Install {
+            // a fresh folder, unique as a data folder is: never under `target\`, where `Get-Grace` would match a build
+            let root = fresh_data_dir().unwrap();
+            let dir = root.join("Grace");
+            let staging = root.join("Grace.update");
+            fs::create_dir_all(dir.join("resources")).unwrap();
+            fs::copy(grace_exe(), dir.join("Grace.exe")).unwrap();
+            fs::write(
+                dir.join("resources").join("app-files.json"),
+                r#"["Grace.exe","resources"]"#,
+            )
+            .unwrap();
+            fs::create_dir(&staging).unwrap();
+            fs::write(
+                staging.join("plan.json"),
+                json!({ "to": to, "installDir": dir }).to_string(),
+            )
+            .unwrap();
+            Install { root, dir, staging }
+        }
+
+        fn started(&self) -> bool {
+            self.staging.join("started").exists()
+        }
+
+        /// The copy started on a data folder that never checks for updates.
+        fn launch(&self) -> App {
+            let data = fresh_data_dir().unwrap();
+            fs::write(
+                data.join("settings.json"),
+                json!({ "updates": { "checkAtStartup": false } }).to_string(),
+            )
+            .unwrap();
+            App::launch_exe(&self.dir.join("Grace.exe"), data, &[]).unwrap()
+        }
+    }
+
+    impl Drop for Install {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// Grace's own root is in the window: its first frame has shown.
+    fn shown(tree: &Node) -> bool {
+        tree.children.iter().any(|c| c.all().iter().any(|n| n.name == "Grace"))
+    }
+
+    #[test]
+    #[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+    fn a_packaged_grace_writes_started_once_its_window_shows() {
+        let install = Install::new(&version());
+        // the switch runs, as it does while it waits for the new version: this test's own process stands in for the
+        // script, so the leftovers wait and the staging folder stays
+        fs::write(install.staging.join("switching"), std::process::id().to_string()).unwrap();
+        let app = install.launch();
+        app.wait_for("the window", Duration::from_secs(30), shown).unwrap();
+        app.wait_until("started", Duration::from_secs(15), || install.started())
+            .unwrap();
+        drop(app);
+    }
+
+    #[test]
+    #[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+    fn a_packaged_grace_another_version_is_switching_to_writes_no_started() {
+        let install = Install::new("0.0.1");
+        // no `switching`, which would make this Grace quit (R10.9): a file of someone else's keeps the staging folder
+        // from the leftovers' removal, so a `started` would stay to be seen
+        fs::write(install.staging.join("notes.txt"), "mine").unwrap();
+        let mut app = install.launch();
+        app.wait_for("the window", Duration::from_secs(30), shown).unwrap();
+        app.close_and_wait().unwrap();
+        assert!(!install.started());
+        assert!(install.staging.join("plan.json").exists());
+    }
 }

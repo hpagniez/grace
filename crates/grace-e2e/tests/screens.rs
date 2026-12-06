@@ -1118,3 +1118,61 @@ fn debugger(dark: bool) {
     app.set_window_rect(at.x, at.y, 760, at.height).unwrap();
     shot(&app, &themed("debugger-narrow", dark));
 }
+
+/// The status bar with the amber marker and Update, once the startup modal is closed with Escape. The build before has
+/// no marker and no modal, so its picture is of the bar as it was.
+#[test]
+#[ignore = "takes screenshots; run with scripts/e2e-gpui.sh screens_"]
+fn screens_update_marker() {
+    for dark in [false, true] {
+        let app = update_app(dark);
+        if modal_up(&app) {
+            app.key(Key::Escape).unwrap();
+            app.wait_for("the modal gone", WAIT, |t| {
+                t.find(&Role::Button, "Skip this version").is_none()
+            })
+            .unwrap();
+        }
+        shot(&app, &themed("update-marker", dark));
+        app.stop();
+    }
+}
+
+/// The startup modal. The build before has none: its picture is of the window as it was.
+#[test]
+#[ignore = "takes screenshots; run with scripts/e2e-gpui.sh screens_"]
+fn screens_update_modal() {
+    for dark in [false, true] {
+        let app = update_app(dark);
+        modal_up(&app);
+        shot(&app, &themed("update-modal", dark));
+        app.stop();
+    }
+}
+
+/// Whether the startup modal shows within a few seconds; the build before has none.
+fn modal_up(app: &App) -> bool {
+    app.wait_for("the modal", Duration::from_secs(5), |t| {
+        t.find(&Role::Button, "Update and restart").is_some()
+    })
+    .is_ok()
+}
+
+/// A project open, with rc.99 on offer from a feed file.
+fn update_app(dark: bool) -> App {
+    let dir = project("clean").unwrap();
+    // written here, not by `grace_e2e::updates`: the base's `grace-e2e` builds this file for the before shots
+    let feed = std::env::temp_dir().join(format!("grace-screens-feed-{}.json", std::process::id()));
+    let asset = "Grace-win32-x64-1.0.0-rc.99.zip";
+    let release = json!([{
+        "tag_name": "v1.0.0-rc.99", "draft": false, "prerelease": true, "published_at": "2026-10-29T10:00:00Z",
+        "assets": [{ "name": asset, "size": 218_557_130, "digest": format!("sha256:{}", "a".repeat(64)),
+            "browser_download_url": format!("https://github.com/hpagniez/grace/releases/download/v1.0.0-rc.99/{asset}") }],
+    }]);
+    std::fs::write(&feed, release.to_string()).unwrap();
+    let settings = look(json!({ "lastProject": dir.to_string_lossy() }), dark);
+    let app = App::launch_with_settings(&settings, &[("GRACE_UPDATE_FEED", &feed.to_string_lossy())]).unwrap();
+    app.wait_for("the tests found", WAIT, |t| starting(t, "tests ").is_some())
+        .unwrap();
+    app
+}

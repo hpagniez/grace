@@ -144,3 +144,33 @@ fn packaged_means_the_file_list_beside_the_exe() {
     // a cargo build, these tests' own
     assert!(!packaged(&install_dir().unwrap()));
 }
+
+/// The removal of an ended switch's leftovers runs in the background, and an install waits for it (R10.8,
+/// `Deps::leftovers`).
+#[test]
+fn an_install_waits_for_the_removal_of_what_the_last_switch_left() {
+    let gone = dead();
+    let i = Install::new(true, OTHER, &gone.id().to_string());
+    let leftovers = Leftovers::default();
+    leftovers.wait(); // none started: nothing to wait for
+    leftovers.start(i.dir.clone());
+    leftovers.wait();
+    assert!(!i.staging.exists(), "the staging folder is gone once the wait ends");
+    leftovers.wait(); // a second wait has nothing left
+}
+
+/// An unpackaged build has no updater of the packaged kind: its feed is `GRACE_UPDATE_FEED` (R13.2), never installed.
+#[test]
+fn the_updater_reads_the_feed_a_build_that_is_not_packaged_is_given() {
+    let i = Install::new(false, OTHER, "");
+    let config = config(Path::new("data"), &i.dir, Some("/feeds/releases.json"));
+    assert_eq!((config.packaged, config.feed.as_str()), (false, "/feeds/releases.json"));
+    assert_eq!(config.running.to_string(), VERSION);
+    let i = Install::new(true, OTHER, "");
+    let config = self::config(Path::new("data"), &i.dir, Some("/feeds/releases.json"));
+    assert_eq!(
+        (config.packaged, config.feed.as_str()),
+        (true, grace_core::model::updates::RELEASES_API),
+        "a packaged Grace reads GitHub only"
+    );
+}

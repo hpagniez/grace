@@ -79,8 +79,11 @@ pub trait Backend: Send + Sync + 'static {
     /// The trend of the node `key` (the whole tree when None) over the stored runs of the environment picked now.
     fn trend(&self, key: Option<&str>) -> Vec<grace_core::model::trends::TrendPoint>;
 
-    // The updater's calls, `ipc.ts`'s. A backend with no updater does nothing, as the runner alone: P5's slice 7
-    // gives Grace one.
+    // The updater's calls, `ipc.ts`'s. A backend with no updater (Linux, a test) does nothing.
+
+    /// The start of the updater (`main.ts`), once the last project is reopened: the last switch's result, the startup
+    /// check, then auto-update or the modal. Blocks as long as an auto-update's wait and its install.
+    fn start_updates(&self) {}
 
     /// What the updater holds now; `None` with no updater.
     fn updates(&self) -> Option<UpdateView> {
@@ -189,6 +192,47 @@ impl Backend for Runner {
     }
     fn trend(&self, key: Option<&str>) -> Vec<grace_core::model::trends::TrendPoint> {
         Runner::trend(self, key)
+    }
+    fn start_updates(&self) {
+        if let Some(updater) = self.updater() {
+            updater.startup(grace_core::updates::startup::take_result(self.data_dir()));
+        }
+    }
+    fn updates(&self) -> Option<UpdateView> {
+        self.updater().map(grace_core::updates::Updater::view)
+    }
+    fn update_progress(&self) -> Option<UpdateProgress> {
+        self.updater().and_then(grace_core::updates::Updater::progress)
+    }
+    fn check_updates(&self) {
+        if let Some(u) = self.updater() {
+            u.check();
+        }
+    }
+    fn set_update_settings(&self, patch: SettingsPatch) {
+        if let Some(u) = self.updater() {
+            u.set_settings(patch);
+        }
+    }
+    fn skip_update(&self, version: Version) {
+        if let Some(u) = self.updater() {
+            u.skip(version);
+        }
+    }
+    fn whats_new(&self, version: Version) {
+        if let Some(u) = self.updater() {
+            u.whats_new(version);
+        }
+    }
+    fn install_update(&self, version: Version, use_saved_data: bool) {
+        if let Some(u) = self.updater() {
+            u.install(version, use_saved_data);
+        }
+    }
+    fn cancel_update(&self) {
+        if let Some(u) = self.updater() {
+            u.cancel();
+        }
     }
 }
 
@@ -338,8 +382,14 @@ impl Grace {
                 None => Ok(backend.replay()),
             };
             backend.send_recent();
-            opened
+            // the status bar shows the version before any check ends, as `main.ts`'s `ready` sent it
+            let updates = backend.updates().map(|view| AppEvent::Updates { view });
+            let progress = backend
+                .update_progress()
+                .map(|p| AppEvent::UpdateProgress { progress: Some(p) });
+            opened.map(|events| events.into_iter().chain(updates).chain(progress).collect::<Vec<_>>())
         });
+        let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let events = match task.await {
                 Ok(events) => events,
@@ -353,6 +403,9 @@ impl Grace {
                     cx.notify();
                 });
             }
+            // after the reopen, whose project event would clear the result's notice (R10.7), and on a thread of its
+            // own: the check delays neither the window nor the reopening (R2.2)
+            cx.background_spawn(async move { backend.start_updates() }).detach();
         })
         .detach();
     }
@@ -565,6 +618,47 @@ impl Grace {
         });
     }
 
+    /// Closes the startup modal without a choice (R4.5): nothing is saved, and the next start asks again.
+    pub fn dismiss_prompt(&mut self, cx: &mut Context<Self>) {
+        self.state_mut().dismiss_prompt();
+        cx.notify();
+    }
+
+    /// Skip this version (R4.3): saved, so the modal does not come again for it; the marker stays.
+    pub fn skip_update(&mut self, version: Version, cx: &mut Context<Self>) {
+        self.background(cx, Order::End, move |b| {
+            b.skip_update(version);
+            Ok(())
+        });
+    }
+
+    /// What's new: the version's release page, through the platform's link seam.
+    pub fn whats_new(&mut self, version: Version, cx: &mut Context<Self>) {
+        self.background(cx, Order::End, move |b| {
+            b.whats_new(version);
+            Ok(())
+        });
+    }
+
+    /// Update (R4.4, R6.4): installs `version`, after saving auto-update first when the modal's box was ticked. The
+    /// install lasts as long as the download, so the calls after it wait only for its start; Cancel, at once, still
+    /// reaches it.
+    pub fn install_update(&mut self, version: Version, auto_update: bool, cx: &mut Context<Self>) {
+        if auto_update {
+            self.background(cx, Order::End, |b| {
+                b.set_update_settings(SettingsPatch {
+                    auto_update: Some(true),
+                    ..SettingsPatch::default()
+                });
+                Ok(())
+            });
+        }
+        self.background(cx, Order::Start, move |b| {
+            b.install_update(version, false);
+            Ok(())
+        });
+    }
+
     /// Report: the last run's HTML report in the default browser, as `shell.openPath` opened it.
     pub fn open_report(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
@@ -697,9 +791,11 @@ pub fn new_app(
     data_dir: PathBuf,
     vendor: grace_core::vendor::VendorPaths,
     seams: Arc<dyn Seams>,
+    leftovers: Arc<crate::updates::Leftovers>,
     cx: &mut App,
 ) -> Entity<Grace> {
     let (tx, rx) = events();
+    let updates_tx = tx.clone();
     let mut options = RunnerOptions::new(
         data_dir.clone(),
         vendor,
@@ -711,6 +807,16 @@ pub fn new_app(
     // an end-to-end test runs only the wrapper it wrote, never the machine's Maven or Gradle (find-build-tools, Tests)
     options.lookup_env = cfg!(feature = "e2e").then(Vec::new);
     let runner = Runner::with_options(options);
+    // What's new, the release page: the updater asks from its thread, the UI thread opens it through the seam
+    if let Some(links) = crate::updates::attach(&runner, &data_dir, updates_tx, leftovers) {
+        let seams = Arc::clone(&seams);
+        cx.spawn(async move |cx| {
+            while let Ok(url) = links.recv().await {
+                cx.update(|cx| seams.open_url(&url, cx));
+            }
+        })
+        .detach();
+    }
     cx.new(|cx| Grace::new(Arc::new(runner), seams, data_dir, rx, cx))
 }
 
@@ -739,6 +845,8 @@ pub mod fake {
         pub steps: Mutex<std::collections::HashMap<String, Vec<FileStep>>>,
         /// The tests `steps` was asked for, apart from `calls`: Details asks as it shows a test.
         pub steps_asked: Mutex<Vec<String>>,
+        /// What `updates` answers: none is a backend with no updater.
+        pub updates: Mutex<Option<UpdateView>>,
     }
 
     impl FakeBackend {
@@ -864,6 +972,30 @@ pub mod fake {
         fn toggle_breakpoint(&self, file: &str, line: u32) {
             self.record(format!("toggle_breakpoint {file} {line}"));
         }
+        fn start_updates(&self) {
+            self.record("start_updates".into());
+        }
+        fn updates(&self) -> Option<UpdateView> {
+            self.updates.lock().unwrap().clone()
+        }
+        fn check_updates(&self) {
+            self.record("check_updates".into());
+        }
+        fn set_update_settings(&self, patch: SettingsPatch) {
+            self.record(format!("set_update_settings {patch:?}"));
+        }
+        fn skip_update(&self, version: Version) {
+            self.record(format!("skip_update {version}"));
+        }
+        fn whats_new(&self, version: Version) {
+            self.record(format!("whats_new {version}"));
+        }
+        fn install_update(&self, version: Version, use_saved_data: bool) {
+            self.record(format!("install_update {version} {use_saved_data}"));
+        }
+        fn cancel_update(&self) {
+            self.record("cancel_update".into());
+        }
         fn trend(&self, key: Option<&str>) -> Vec<grace_core::model::trends::TrendPoint> {
             self.asked
                 .lock()
@@ -969,8 +1101,43 @@ mod tests {
         let (g, backend, _tx) = grace(cx);
         g.update(cx, |g, cx| g.start(cx));
         cx.run_until_parked();
-        assert_eq!(backend.calls(), ["replay", "send_recent"]);
+        assert_eq!(backend.calls(), ["replay", "send_recent", "start_updates"]);
         g.read_with(cx, |g, _| assert!(g.state.loaded && g.state.home()));
+    }
+
+    /// R2.2: the updater starts after the reopen and on a thread of its own, and the status bar has the version at
+    /// once, before any check ends (`main.ts`'s `ready`).
+    #[gpui::test]
+    fn the_updater_starts_after_the_reopen_and_the_version_shows_before_any_check(cx: &mut TestAppContext) {
+        let (g, backend, _tx) = grace(cx);
+        let view = crate::testing::update_view("1.0.0-rc.5", &["1.0.0-rc.6"]);
+        *backend.updates.lock().unwrap() = Some(view.clone());
+        g.update(cx, |g, cx| g.start(cx));
+        cx.run_until_parked();
+        assert_eq!(backend.calls().last().map(String::as_str), Some("start_updates"));
+        g.read_with(cx, |g, _| assert_eq!(g.state.updates, Some(view)));
+    }
+
+    /// R4.4: a ticked box saves auto-update before the install is asked; Skip and a plain Update save nothing more.
+    #[gpui::test(iterations = 20)]
+    fn the_update_buttons_call_the_updater_in_order(cx: &mut TestAppContext) {
+        let (g, backend, _tx) = grace(cx);
+        let v: Version = "1.0.0-rc.6".parse().unwrap();
+        g.update(cx, |g, cx| {
+            g.install_update(v, true, cx);
+            g.skip_update(v, cx);
+            g.whats_new(v, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            backend.calls(),
+            [
+                "set_update_settings SettingsPatch { channel: None, check_at_startup: None, auto_update: Some(true) }",
+                "install_update 1.0.0-rc.6 false",
+                "skip_update 1.0.0-rc.6",
+                "whats_new 1.0.0-rc.6"
+            ]
+        );
     }
 
     #[gpui::test]

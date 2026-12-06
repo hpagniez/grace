@@ -518,6 +518,18 @@ impl AppState {
         self.update_prompt = None;
     }
 
+    /// Why no version can be installed now (R6.4, R13.1): restarting would kill a run, which comes first; a build that
+    /// is not packaged never installs (`updateBlocked`).
+    pub fn update_blocked(&self) -> Option<&'static str> {
+        if self.busy || self.run.active {
+            Some("Finish or cancel the run first")
+        } else if self.updates.as_ref().is_some_and(|u| !u.packaged) {
+            Some("Updates install only in the packaged app")
+        } else {
+            None
+        }
+    }
+
     /// The home screen shows: no project is open or opening.
     pub fn home(&self) -> bool {
         self.project.is_none() && self.opening.is_none()

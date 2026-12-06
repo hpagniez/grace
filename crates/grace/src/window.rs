@@ -63,6 +63,13 @@ pub struct GraceWindow {
     pub details: Option<Entity<crate::details::Details>>,
     /// The Settings page while it covers the view; made afresh each time it opens, as Electron Grace's was.
     pub settings: Option<Entity<crate::settings::SettingsPage>>,
+    /// The startup modal's version while it is up, and whether its dialog is still open: Escape closes the dialog by
+    /// itself (`update_modal::open`).
+    pub(crate) update_modal: Option<(
+        grace_core::model::version::Version,
+        Rc<Cell<bool>>,
+        Entity<crate::update_modal::UpdateModal>,
+    )>,
     _motion: Option<gpui::Subscription>,
     _debug_keys: Option<gpui::Subscription>,
 }
@@ -86,6 +93,7 @@ impl GraceWindow {
             panel: None,
             details: None,
             settings: None,
+            update_modal: None,
             _motion: None,
             _debug_keys: None,
         }
@@ -93,7 +101,11 @@ impl GraceWindow {
 
     /// The window on `grace`, redrawn when its state changes, its bounds saved in `data_dir`.
     pub fn with_grace(grace: Entity<Grace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&grace, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&grace, window, |this, _, window, cx| {
+            this.sync_update_modal(window, cx);
+            cx.notify();
+        })
+        .detach();
         let data_dir = grace.read(cx).data_dir().to_path_buf();
         let frame = Rc::new(Frame::default());
         // learnt at once: a window snapped before it first moves is saved in the right frame too
@@ -140,6 +152,34 @@ impl GraceWindow {
                 )
             }));
             cx.notify();
+        }
+    }
+
+    /// The startup modal is up while the updater has a prompt and no install is under way, whose progress dialog wins
+    /// (R4.1); a new prompt draws afresh. Called on a change of the state, never on a frame.
+    fn sync_update_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grace) = self.grace.clone() else {
+            return;
+        };
+        let state = grace.read(cx).state.clone();
+        let want = state.update_prompt.clone().filter(|_| state.update_progress.is_none());
+        let up = self
+            .update_modal
+            .as_ref()
+            .filter(|(_, open, _)| open.get())
+            .map(|(v, _, _)| *v);
+        if want.as_ref().map(|r| r.version) == up {
+            return;
+        }
+        if let Some((_, open, _)) = self.update_modal.take()
+            && open.replace(false)
+        {
+            gpui_component::WindowExt::close_dialog(window, cx);
+        }
+        if let Some(release) = want {
+            let version = release.version;
+            let (open, view) = crate::update_modal::open(&grace, release, window, cx);
+            self.update_modal = Some((version, open, view));
         }
     }
 
@@ -266,9 +306,9 @@ impl Render for GraceWindow {
             console.as_ref().map(|_| crate::console::CONTEXT)
         };
         let me = cx.entity().downgrade();
-        let open_settings = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+        let open_settings = std::rc::Rc::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
             let _ = me.update(cx, |w, cx| w.open_settings(cx));
-        };
+        });
         let view = self.grace.clone().map(|grace| {
             let state = grace.read(cx).state.clone();
             if !state.loaded {
@@ -323,7 +363,7 @@ impl Render for GraceWindow {
                 .flex_1()
                 .min_h_0()
                 .child(div().flex().flex_col().flex_1().min_h_0().overflow_hidden().child(view))
-                .child(crate::status_bar::render(&state, open_settings, cx))
+                .child(crate::status_bar::render(&grace, &state, open_settings, cx))
                 .into_any_element()
         });
         a11y::tab_order(div().id("grace"), &self.focus, also)
