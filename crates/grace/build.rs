@@ -1,6 +1,6 @@
 //! The versions the console's banner names (`Banner.tsx`'s `__KK_VERSIONS__`): Grace's from `package.json`, Karate's
 //! and Java's from the pins in `scripts/vendor.json`, so the banner names what the release bundles. On Windows, Grace's
-//! icon in `Grace.exe` (`build/res.rs`).
+//! icon and version in `Grace.exe` (`build/res.rs`).
 use std::path::Path;
 
 #[path = "build/res.rs"]
@@ -28,9 +28,10 @@ fn main() {
         let ico = root.join("assets/icon.ico");
         println!("cargo:rerun-if-changed={}", ico.display());
         let bytes = std::fs::read(&ico).unwrap_or_else(|e| panic!("{}: {e}", ico.display()));
-        let icon = res::icon(&bytes).unwrap_or_else(|e| panic!("{}: {e}", ico.display()));
-        let out = Path::new(&std::env::var("OUT_DIR").expect("Cargo sets OUT_DIR")).join("icon.res");
-        std::fs::write(&out, icon).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+        let mut res = res::icon(&bytes).unwrap_or_else(|e| panic!("{}: {e}", ico.display()));
+        res.extend(res::version(&text(&app["version"])).unwrap_or_else(|e| panic!("package.json: {e}")));
+        let out = Path::new(&std::env::var("OUT_DIR").expect("Cargo sets OUT_DIR")).join("grace.res");
+        std::fs::write(&out, res).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
         println!("cargo:rustc-link-arg-bins={}", out.display());
     }
 }
