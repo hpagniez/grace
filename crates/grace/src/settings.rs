@@ -1,6 +1,6 @@
 //! `Settings.tsx`, its P2 part: the page that covers the view until Back or Escape, a header on the ground and a sheet
-//! with the list of sections and the open one (spec R21), and Appearance with the theme (premium UI spec R8). Updates
-//! joins with the updater in phase P5, and the page then opens on it (P2 plan, Redesigns).
+//! with the list of sections and the open one (spec R21): Updates (`updates`, app updates R6) and Appearance with the
+//! theme (premium UI spec R8). The page opens on Updates, which the status bar's marker and version open too.
 use gpui::accesskit::Role;
 use gpui::{
     App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -27,20 +27,23 @@ pub fn bind_keys(cx: &mut App) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
+    Updates,
     Appearance,
 }
 
 impl Section {
-    pub const ALL: [Section; 1] = [Section::Appearance];
+    pub const ALL: [Section; 2] = [Section::Updates, Section::Appearance];
 
     pub fn label(self) -> &'static str {
         match self {
+            Section::Updates => "Updates",
             Section::Appearance => "Appearance",
         }
     }
 
     fn id(self) -> &'static str {
         match self {
+            Section::Updates => "updates",
             Section::Appearance => "appearance",
         }
     }
@@ -80,6 +83,8 @@ pub struct SettingsPage {
     pub section: Section,
     /// What Back and Escape do: the window shows its view again.
     back: Back,
+    /// The focus of each version button, kept so that the focus has a place to return to after a dialog.
+    row_focus: std::cell::RefCell<std::collections::HashMap<grace_core::model::version::Version, gpui::FocusHandle>>,
     _grace: gpui::Subscription,
 }
 
@@ -90,7 +95,8 @@ impl SettingsPage {
         Self {
             grace,
             _grace: observed,
-            section: Section::Appearance,
+            row_focus: Default::default(),
+            section: Section::Updates,
             back: std::rc::Rc::new(back),
         }
     }
@@ -240,6 +246,7 @@ impl Render for SettingsPage {
         let t = Theme::global(cx).tokens;
         let m = METRICS;
         let section = match self.section {
+            Section::Updates => self.updates(window, cx).into_any_element(),
             Section::Appearance => self.appearance(window, cx).into_any_element(),
         };
         let shown = self
@@ -293,6 +300,8 @@ impl Render for SettingsPage {
             )
     }
 }
+
+mod updates;
 
 #[cfg(test)]
 mod tests;

@@ -35,6 +35,8 @@ fn choose(app: &App, name: &str) {
 
 fn open_appearance(app: &App) -> Node {
     app.press_named(Role::Button, "Settings").unwrap();
+    // the page opens on Updates (R6.1)
+    app.press_named(Role::Button, "Appearance").unwrap();
     app.wait_for("Settings › Appearance", WAIT, |t| {
         t.find(&Role::Group, "Theme").is_some() && THEMES.iter().all(|n| t.find(&Role::RadioButton, n).is_some())
     })
@@ -365,4 +367,34 @@ fn escape_goes_back_from_the_settings_page() {
         t.find(&Role::Group, "Theme").is_none()
     })
     .unwrap();
+}
+
+/// E-appearance-05's other half: Escape closes a shown tooltip first, then the Settings page goes back. The tooltip is
+/// the Update button's, off in this build with its reason (the e2e build is not packaged, R13.1).
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn escape_closes_a_shown_tooltip_first_then_the_settings_page_goes_back() {
+    let feed = grace_e2e::updates::feed_file(&[("1.0.0-rc.99", true)]);
+    let app = App::launch_with_settings(
+        &json!({ "updates": { "skipped": "1.0.0-rc.99" } }),
+        &[("GRACE_UPDATE_FEED", &feed.to_string_lossy())],
+    )
+    .unwrap();
+    app.press_named(Role::Button, "Settings").unwrap();
+    let update = app.wait_for_node(Role::Button, "Update to 1.0.0-rc.99").unwrap();
+    app.hover(&update).unwrap();
+    app.wait_for_node(Role::Tooltip, "Updates install only in the packaged app")
+        .unwrap();
+    app.key(Key::Escape).unwrap();
+    // the tooltip took the key: the page is still up
+    let tree = app
+        .wait_for("the tooltip gone", WAIT, |t| {
+            t.find(&Role::Tooltip, "Updates install only in the packaged app")
+                .is_none()
+        })
+        .unwrap();
+    assert!(tree.find(&Role::Button, "Back").is_some(), "{}", tree.dump());
+    app.key(Key::Escape).unwrap();
+    app.wait_for("the page gone", WAIT, |t| t.find(&Role::Button, "Back").is_none())
+        .unwrap();
 }

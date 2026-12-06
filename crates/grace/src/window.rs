@@ -39,7 +39,7 @@ pub struct GraceWindow {
     pub grace: Option<Entity<Grace>>,
     /// What the live region says; a new text is announced.
     pub announcement: SharedString,
-    tips: Option<Entity<crate::tooltip::Tips>>,
+    pub(crate) tips: Option<Entity<crate::tooltip::Tips>>,
     /// Held by the window's root when nothing inside has the focus, so Tab reaches it (`a11y::tab_order`).
     pub focus: gpui::FocusHandle,
     /// Open folder…'s: removing a recent folder moves the focus there.
@@ -699,6 +699,16 @@ pub fn open(grace: Entity<Grace>, data_dir: PathBuf, cx: &mut App) -> WindowHand
             .detach();
             false
         });
+        #[cfg(feature = "e2e")]
+        if let Some(rollback) = crate::e2e::switch_dialog_demo() {
+            let grace = view.read(cx).grace.clone();
+            // after the window has its Root, which the dialog opens in
+            window.defer(cx, move |window, cx| {
+                if let Some(grace) = grace {
+                    crate::e2e::open_switch_demo(&grace, rollback, window, cx);
+                }
+            });
+        }
         view.read(cx).focus.clone().focus(window, cx);
         cx.new(|cx| Root::new(view, window, cx))
     })

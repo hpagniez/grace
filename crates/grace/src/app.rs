@@ -653,8 +653,30 @@ impl Grace {
                 Ok(())
             });
         }
+        self.install_version(version, false, cx);
+    }
+
+    /// Install or Roll back from the version table (R6.4, R7): `use_saved_data` restores the data saved for `version`.
+    pub fn install_version(&mut self, version: Version, use_saved_data: bool, cx: &mut Context<Self>) {
         self.background(cx, Order::Start, move |b| {
-            b.install_update(version, false);
+            b.install_update(version, use_saved_data);
+            Ok(())
+        });
+    }
+
+    /// Check for updates (R2.4): lasts up to the check's limit, so the calls after it wait only for its start; the
+    /// updater sends `checking` and then what it found.
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
+        self.background(cx, Order::Start, |b| {
+            b.check_updates();
+            Ok(())
+        });
+    }
+
+    /// The channel and the two startup checkboxes (R5, R6.2), one key at a time.
+    pub fn set_update_settings(&mut self, patch: SettingsPatch, cx: &mut Context<Self>) {
+        self.background(cx, Order::End, move |b| {
+            b.set_update_settings(patch);
             Ok(())
         });
     }

@@ -30,6 +30,7 @@ pub mod seams;
 pub mod settings;
 pub mod spin;
 pub mod status_bar;
+pub mod switch_dialog;
 #[cfg(test)]
 pub mod testing;
 pub mod theme;

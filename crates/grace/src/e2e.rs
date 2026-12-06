@@ -261,3 +261,37 @@ impl crate::seams::Seams for E2eSeams {
         self.record(serde_json::json!({ "seam": "open", "path": path }));
     }
 }
+
+/// `GRACE_E2E_VIEW=switch-rollback` or `switch-install`: the window opens with the Versions table's dialog already
+/// up, for the screenshots. A packaged build alone enables the table's buttons, and a packaged build reads no test feed
+/// (R13.1, R13.2), so no test reaches the dialog by its buttons.
+pub fn switch_dialog_demo() -> Option<bool> {
+    match std::env::var("GRACE_E2E_VIEW").as_deref() {
+        Ok("switch-rollback") => Some(true),
+        Ok("switch-install") => Some(false),
+        _ => None,
+    }
+}
+
+/// Opens the dialog of [`switch_dialog_demo`]: rc.9 runs, rc.4 or rc.99 is the target, and a copy of its data is saved.
+pub fn open_switch_demo(
+    grace: &gpui::Entity<crate::app::Grace>,
+    rollback: bool,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    let version = if rollback { "1.0.0-rc.4" } else { "1.0.0-rc.99" };
+    let target = grace_core::model::updates::Release {
+        version: version.parse().expect("a version"),
+        prerelease: true,
+        published_at: "2026-10-29T10:00:00Z".into(),
+        url: String::new(),
+        size: 0,
+        sha256: String::new(),
+    };
+    let backup = grace_core::model::updates::Backup {
+        version: version.into(),
+        saved_at: "2026-10-29T12:00:00Z".into(),
+    };
+    crate::switch_dialog::open(grace, target, "1.0.0-rc.9".into(), Some(backup), window, cx);
+}

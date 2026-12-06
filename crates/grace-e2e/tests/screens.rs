@@ -512,6 +512,8 @@ fn screens_settings() {
     for (dark, name) in [(false, "settings-appearance"), (true, "settings-appearance-dark")] {
         let app = open(&dir, dark);
         app.press_named(Role::Button, "Settings").unwrap();
+        // the page opens on Updates (R6.1): the list has Appearance in the build before too
+        app.press_named(Role::Button, "Appearance").unwrap();
         app.wait_for("the page", WAIT, |t| t.find(&Role::Group, "Theme").is_some())
             .unwrap();
         shot(&app, name);
@@ -1160,6 +1162,11 @@ fn modal_up(app: &App) -> bool {
 
 /// A project open, with rc.99 on offer from a feed file.
 fn update_app(dark: bool) -> App {
+    update_app_with(dark, json!({}))
+}
+
+/// As [`update_app`], with `more` in the settings: `updates.skipped` keeps the modal from covering the page.
+fn update_app_with(dark: bool, more: serde_json::Value) -> App {
     let dir = project("clean").unwrap();
     // written here, not by `grace_e2e::updates`: the base's `grace-e2e` builds this file for the before shots
     let feed = std::env::temp_dir().join(format!("grace-screens-feed-{}.json", std::process::id()));
@@ -1170,9 +1177,74 @@ fn update_app(dark: bool) -> App {
             "browser_download_url": format!("https://github.com/hpagniez/grace/releases/download/v1.0.0-rc.99/{asset}") }],
     }]);
     std::fs::write(&feed, release.to_string()).unwrap();
-    let settings = look(json!({ "lastProject": dir.to_string_lossy() }), dark);
+    let mut settings = look(json!({ "lastProject": dir.to_string_lossy() }), dark);
+    if let Some(more) = more.as_object() {
+        settings.as_object_mut().unwrap().extend(more.clone());
+    }
     let app = App::launch_with_settings(&settings, &[("GRACE_UPDATE_FEED", &feed.to_string_lossy())]).unwrap();
     app.wait_for("the tests found", WAIT, |t| starting(t, "tests ").is_some())
         .unwrap();
     app
+}
+
+/// Settings › Updates, over the project, the page's width shrunk to the window's least (760) in a third picture. The
+/// build before has no such section: its pictures are of the Settings page as it was.
+#[test]
+#[ignore = "takes screenshots; run with scripts/e2e-gpui.sh screens_"]
+fn screens_settings_updates() {
+    for dark in [false, true] {
+        let app = update_app_with(
+            dark,
+            json!({ "updates": { "skipped": "1.0.0-rc.99", "lastChecked": "2026-10-29T10:00:00Z" } }),
+        );
+        app.wait_for("the marker", Duration::from_secs(5), |t| {
+            t.all().iter().any(|n| n.name.ends_with(" available"))
+        })
+        .ok();
+        app.press_named(Role::Button, "Settings").unwrap();
+        // the section, where the build has one
+        let _ = app.wait_for("the section", Duration::from_secs(5), |t| {
+            t.find(&Role::Button, "Check for updates").is_some()
+        });
+        shot(&app, &themed("settings-updates", dark));
+        let at = app.tree().unwrap().rect.unwrap_or(grace_e2e::Rect {
+            x: 0,
+            y: 0,
+            width: 1200,
+            height: 800,
+        });
+        app.set_window_rect(at.x, at.y, 760, at.height).unwrap();
+        shot(&app, &themed("settings-updates-narrow", dark));
+        app.stop();
+    }
+}
+
+/// The Versions table's dialog, for a rollback and for an install with a saved copy: the window opens with it up
+/// (`GRACE_E2E_VIEW`). The build before has no such view: its pictures are of the window as it was.
+#[test]
+#[ignore = "takes screenshots; run with scripts/e2e-gpui.sh screens_"]
+fn screens_switch_dialog() {
+    for dark in [false, true] {
+        for (view, name) in [
+            ("switch-rollback", "switch-dialog-rollback"),
+            ("switch-install", "switch-dialog-install"),
+        ] {
+            let app = App::launch_with_settings(&look(json!({}), dark), &[("GRACE_E2E_VIEW", view)]).unwrap();
+            let _ = app.wait_for("the dialog", Duration::from_secs(5), |t| {
+                t.find(&Role::Button, "Cancel").is_some()
+            });
+            shot(&app, &themed(name, dark));
+            if view == "switch-rollback" {
+                let at = app.tree().unwrap().rect.unwrap_or(grace_e2e::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1200,
+                    height: 800,
+                });
+                app.set_window_rect(at.x, at.y, 760, at.height).unwrap();
+                shot(&app, &themed("switch-dialog-narrow", dark));
+            }
+            app.stop();
+        }
+    }
 }
