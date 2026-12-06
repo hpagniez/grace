@@ -298,27 +298,27 @@ The vendor pipeline is tooling and stays in Node ([guide](2026-11-08-gpui-migrat
 | AU-01 | The version is always visible | `grace-e2e/tests/updates.rs::the_status_bar_shows_the_version_on_every_view`; `status_bar::tests::updates` | ☑ |
 | AU-02 | Out of date on the pre-release channel | `grace-e2e/tests/updates.rs::out_of_date_on_the_pre_release_channel_shows_the_marker`; `status_bar::tests::updates` | ☑ |
 | AU-03 | Nothing newer on the stable channel | `status_bar::tests::updates` (no marker without a newer version); `grace-e2e/tests/updates.rs::the_status_bar_shows_the_version_on_every_view` (none on the project) | ☑ |
-| AU-04 | Default channel follows the running version | | ☐ |
+| AU-04 | Default channel follows the running version | `grace::settings::tests::updates::the_settings::selects_the_channel_the_settings_hold`; `grace-e2e/tests/updates.rs::the_default_channel_follows_the_running_version` | ☑ |
 | AU-05 | Startup modal | `update_modal::tests`; `grace-e2e/tests/updates.rs::skipping_a_version_keeps_the_marker_but_not_the_modal` (text, focus) | ☑ |
 | AU-06 | Skipping a version | `update_modal::tests::skip_this_version_saves_it_and_closes`; `grace-e2e/tests/updates.rs::skipping_a_version_keeps_the_marker_but_not_the_modal` | ☑ |
 | AU-07 | A newer version after a skip | `grace-e2e/tests/updates.rs::a_newer_version_after_a_skip_shows_the_modal_again` | ☑ |
 | AU-08 | Closing the modal without a choice | `update_modal::tests::escape_closes_it_and_saves_nothing`; `grace-e2e/tests/updates.rs::closing_the_modal_without_a_choice_asks_again` | ☑ |
 | AU-09 | Auto-update skips the modal | | ☐ |
 | AU-10 | No network when the startup check is off | `grace-e2e/tests/updates.rs::no_network_when_the_startup_check_is_off` (Windows) | ☑ |
-| AU-11 | A failed check is quiet | | ☐ |
-| AU-12 | Invalid releases are ignored | | ☐ |
-| AU-13 | Version list | | ☐ |
-| AU-14 | No install while a run is active | | ☐ |
-| AU-15 | No install from a development build | | ☐ |
-| AU-16 | Rollback warning with a saved copy | | ☐ |
-| AU-17 | Rollback warning without a saved copy | | ☐ |
+| AU-11 | A failed check is quiet | `grace-e2e/tests/updates.rs::a_failed_check_is_quiet` (slice 7); `grace-e2e/tests/updates.rs::a_failed_check_shows_its_reason_in_the_settings` (the reason in Settings, no modal); `grace::settings::tests::updates::the_settings::shows_a_failed_checks_reason_with_the_last_good_check` | ☑ |
+| AU-12 | Invalid releases are ignored | `grace_core::model::updates::tests` (`parse_releases`: `ignores_other_assets_next_to_the_zip`, `ignores_anything_that_is_not_an_array_of_objects`), so the table lists only what it keeps: `grace::settings::tests::updates::the_version_table::lists_the_releases_on_the_channel_and_the_running_version_newest_first` | ☑ |
+| AU-13 | Version list | `grace::settings::tests::updates::the_version_table`; `grace-e2e/tests/updates.rs::the_version_list_and_the_dev_builds_install_button` | ☑ |
+| AU-14 | No install while a run is active | `grace::settings::tests::updates::switching::disables_every_switch_button_while_a_run_or_a_discovery_is_active`; the updater's own refusal, `updates::updater::tests` (slice 6) | ☑ |
+| AU-15 | No install from a development build | `grace::settings::tests::updates::switching::disables_them_in_a_build_that_is_not_packaged_a_run_coming_first`; `grace-e2e/tests/updates.rs::the_version_list_and_the_dev_builds_install_button`; the updater's refusal, `updates::updater::tests` | ☑ |
+| AU-16 | Rollback warning with a saved copy | `grace::switch_dialog::tests::says_what_the_saved_copy_restores_and_warns_about_the_backup_of_the_running_version`; `grace::settings::tests::updates::switching::roll_back_opens_the_confirmation_and_roll_back_and_restart_switches` | ☑ |
+| AU-17 | Rollback warning without a saved copy | `grace::switch_dialog::tests::says_the_target_starts_from_the_current_data_when_no_copy_exists`; `grace::settings::tests::updates::switching::roll_back_without_a_saved_copy_asks_the_updater_to_keep_the_data` | ☑ |
 | AU-18 | A damaged download changes nothing | | ☐ |
 | AU-19 | An unwritable install folder | | ☐ |
 | AU-20 | Update in one click | | ☐ |
 | AU-21 | Rollback restores the older version's data | | ☐ |
 | AU-22 | A failed swap keeps the old version | slice 5's `switch.rs`, slice 3's `startup::tests`; `grace-e2e/tests/updates.rs::the_last_switchs_result_shows_as_a_notice_once_the_window_is_ready` (went back, says so) | ☑ |
 | AU-23 | A version that does not start is switched back | slice 5's `switch.rs`, slice 3's `startup::tests`; `grace-e2e/tests/updates.rs::the_last_switchs_result_shows_as_a_notice_once_the_window_is_ready` (failed version saved) | ☑ |
-| AU-24 | Updating after a rollback offers the newer data | | ☐ |
+| AU-24 | Updating after a rollback offers the newer data | `grace::switch_dialog::tests::offers_the_saved_data_or_the_current_data_the_current_data_selected`, `install_and_restart_restores_the_saved_data_when_chosen`; `grace::settings::tests::updates::switching::install_on_a_newer_version_with_a_saved_copy_asks_which_data_first` | ☑ |
 | AU-25 | A folder shared with other files is not updated | | ☐ |
 | AU-26 | Only three backups are kept | `grace-core/tests/switch.rs`, "keeps the copies of the 3 most recently backed-up versions (R9.5, AU-26)": the real `switch.ps1` on temp folders, on Windows ([P5 slice 5](../plans/2026-12-04-gpui-p5-updates-release.md)) | ☑ |
 
@@ -937,7 +937,7 @@ Phase P2 · 6 tests
 | E-appearance-02 | A saved Dark is in force at start, whatever Windows is | `grace-e2e/tests/appearance.rs::a_saved_dark_is_in_force_at_start` (the ground's pixels on Linux) | ☑ |
 | E-appearance-03 | Choosing a theme in Settings applies at once, with a project open, and is still there after a restart | `grace-e2e/tests/appearance.rs::choosing_a_theme_applies_at_once_with_a_project_open_and_survives_a_restart` | ☑ |
 | E-appearance-04 | A theme change with a dialog up switches the window and the dialog and loses no state | `properties::tests::a_theme_change_keeps_the_draft_and_the_focus` (plan, Redesigns) | ☑ |
-| E-appearance-05 | Escape closes a shown tooltip first, then the Settings page goes back | Going back: `grace-e2e/tests/appearance.rs::escape_goes_back_from_the_settings_page`; the tooltip half with P5's update button (plan, Redesigns) | ☐ |
+| E-appearance-05 | Escape closes a shown tooltip first, then the Settings page goes back | Going back: `grace-e2e/tests/appearance.rs::escape_goes_back_from_the_settings_page`; the tooltip half with the Update button, `grace-e2e/tests/appearance.rs::escape_closes_a_shown_tooltip_first_then_the_settings_page_goes_back` (P5 slice 8) | ☑ |
 | E-appearance-06 | Main refuses a theme it does not know and keeps the saved one | Nothing to refuse: no IPC, and a theme is an enum (plan, Redesigns) | ☑ |
 
 ### e2e/cancel.spec.ts
@@ -1276,16 +1276,16 @@ Phase P5 · 16 tests
 | E-updates-03 | the startup check reads an http feed once, through main (R2.1) | `grace-e2e/tests/updates.rs::the_startup_check_reads_an_http_feed_once` (Windows) | ☑ |
 | E-updates-04 | the last switch's result shows as a notice once the window is ready (R10.7) | `grace-e2e/tests/updates.rs::the_last_switchs_result_shows_as_a_notice_once_the_window_is_ready` | ☑ |
 | E-updates-05 | the last switch's result outlasts the last project's reopening (R10.7) | `grace-e2e/tests/updates.rs::the_last_switchs_result_outlasts_the_last_projects_reopening` | ☑ |
-| E-updates-06 | main refuses update requests with invalid arguments | | ☐ |
+| E-updates-06 | main refuses update requests with invalid arguments | `grace-e2e/tests/updates.rs::valid_update_requests_reach_the_updater` (What's new at the link seam, a channel change saved, the dev build's Update off); the invalid half is `n/a`: a version is a `Version` and a channel a `Channel`, so no invalid request can be made (plan, Redesigns), as E-appearance-06 and OE-07 | ☑ |
 | E-updates-07 | skipping a version keeps the marker but not the modal (R4.3) | `grace-e2e/tests/updates.rs::skipping_a_version_keeps_the_marker_but_not_the_modal` | ☑ |
 | E-updates-08 | a newer version after a skip shows the modal again | `grace-e2e/tests/updates.rs::a_newer_version_after_a_skip_shows_the_modal_again` | ☑ |
 | E-updates-09 | closing the modal without a choice asks again (R4.5) | `grace-e2e/tests/updates.rs::closing_the_modal_without_a_choice_asks_again` | ☑ |
 | E-updates-10 | a failed check is quiet (R2.5) | `grace-e2e/tests/updates.rs::a_failed_check_is_quiet` | ☑ |
-| E-updates-11 | default channel follows the running version (R1.3) | | ☐ |
-| E-updates-12 | version list and dev-build install button (R6.3, R6.4) | | ☐ |
-| E-updates-13 | a channel change follows from the last check without a new request (R6.2) | | ☐ |
-| E-updates-14 | Back returns to the open project unchanged (R6.1) | | ☐ |
-| E-updates-15 | a failed check shows its reason in the settings (R2.5) | | ☐ |
+| E-updates-11 | default channel follows the running version (R1.3) | `grace-e2e/tests/updates.rs::the_default_channel_follows_the_running_version` | ☑ |
+| E-updates-12 | version list and dev-build install button (R6.3, R6.4) | `grace-e2e/tests/updates.rs::the_version_list_and_the_dev_builds_install_button` | ☑ |
+| E-updates-13 | a channel change follows from the last check without a new request (R6.2) | `grace-e2e/tests/updates.rs::a_channel_change_follows_from_the_last_check_without_a_new_request` (Windows: it counts an HTTP feed's requests) | ☑ |
+| E-updates-14 | Back returns to the open project unchanged (R6.1) | `grace-e2e/tests/updates.rs::back_returns_to_the_open_project_unchanged` | ☑ |
+| E-updates-15 | a failed check shows its reason in the settings (R2.5) | `grace-e2e/tests/updates.rs::a_failed_check_shows_its_reason_in_the_settings` | ☑ |
 | E-updates-16 | no network when the startup check is off (R2.3) | `grace-e2e/tests/updates.rs::no_network_when_the_startup_check_is_off` (Windows) | ☑ |
 
 ### e2e/virtual.spec.ts
@@ -1411,10 +1411,10 @@ Every Vitest file under `src/` at the go decision, with its number of tests. Log
 | `src/renderer/Notice.test.tsx` | 6 | `grace::ui::tests` (6 tests) | ☑ |
 | `src/renderer/Progress.test.tsx` | 18 | `grace::progress::tests` (all 18; the Chromium hold test is replaced by the spring, the palette test by `theme::tests::colours_come_only_from_the_theme`) | ☑ |
 | `src/renderer/PropertiesDialog.test.tsx` | 54 | `grace-core::properties_draft::tests` (20) and `grace::properties::tests` (18), headless; the fade-out group goes (P2 plan, Redesigns); the look tests (spec R19) wait for P2 PR 6's check by eye | ☐ |
-| `src/renderer/Settings.test.tsx` | 43 | `grace::settings::tests` and `grace-e2e/tests/appearance.rs`, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) (6 ported, the radios' accent by eye in PR 6d; 36 wait for P5's Updates section) | ☑ |
+| `src/renderer/Settings.test.tsx` | 43 | `grace::settings::tests` and `grace-e2e/tests/appearance.rs`, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) (6 ported, the radios' accent by eye in PR 6d; the 36 of the Updates section in `grace::settings::tests::updates`, P5 slice 8) | ☑ |
 | `src/renderer/StatusBar.test.tsx` | 18 | `grace::status_bar::tests`, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) (6 ported; the 12 of the update marker and version in `grace::status_bar::tests::updates`) | ☑ |
 | `src/renderer/StatusMark.test.tsx` | 8 | `grace::elements::tests` (the statuses, shapes, colours, turning and sizes); [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) | ☑ |
-| `src/renderer/SwitchDialog.test.tsx` | 12 | view `SwitchDialog` (`grace::ui`), headless | ☐ |
+| `src/renderer/SwitchDialog.test.tsx` | 12 | `grace::switch_dialog::tests` (12, headless, test for test; P5 slice 8) | ☑ |
 | `src/renderer/Threads.test.tsx` | 6 | view `Threads` (`grace::ui`), headless; ported in `grace::threads_box::tests` (14) | ☑ |
 | `src/renderer/Toolbar.test.tsx` | 36 | `grace::toolbar::tests` and `grace::window::tests`, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) (30 ported, 2 by eye in PR 6d, 2 `n/a`: a CSS class and `title=`; tests 33 to 36 in P4 slice 7; tests 31 and 32 in [P4 slice 10](../plans/2026-11-25-gpui-p4-setup-watch-debugger.md), `grace::toolbar::tests::step_debugger` and, for the keys, `grace::window::tests`) | ☑ |
 | `src/renderer/Tooltip.test.tsx` | 46 | `grace::tooltip::tests` (23 tests) and the toolbar's and tags' tests, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests); 12 are `n/a` (the DOM's `popover`, CSS classes, Solid, describedby ids) | ☑ |
@@ -1430,7 +1430,7 @@ Every Vitest file under `src/` at the go decision, with its number of tests. Log
 | `src/renderer/failures.test.ts` | 10 | `grace_core::failures::tests` (15 tests: the 10 Vitest tests and 5 added), test for test in [P3 plan, slice 10](../plans/2026-11-12-gpui-p3-panels.md#failurestestts-10-tests-in-grace_corefailurestests) | ☑ |
 | `src/renderer/http.test.ts` | 9 | `grace_core::http_list::tests` (12 tests: 8 Vitest tests and 4 added); 1 `n/a` (a `WeakMap`'s object identity), its intent in `grace::http::tests::rows_are_built_again_only_when_what_they_show_changes` | ☑ |
 | `src/renderer/importPlan.test.ts` | 6 | `grace-core::import_plan::tests` (6 tests) | ☑ |
-| `src/renderer/lastChecked.test.ts` | 4 | `grace::ui::lastChecked` | ☐ |
+| `src/renderer/lastChecked.test.ts` | 4 | `grace_core::last_checked::tests` (4 test for test, and `local_date` added; P5 slice 8) | ☑ |
 | `src/renderer/nodes.test.ts` | 3 | `grace_core::rows::tests::feature_of` (all 3) | ☑ |
 | `src/renderer/palette.test.ts` | 6 | `crates/grace::theme::tests::colours_come_only_from_the_theme`, which scans every file but `theme.rs` and knows its patterns. Its `dark:` and `title=` checks have nothing to find in GPUI, which has neither | ☑ |
 | `src/renderer/panelHeight.test.ts` | 8 | `grace::ui::panelHeight`: `grace-core::panel_height::tests`; `settings::tests::panel_height` | ☑ |
