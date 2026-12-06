@@ -83,6 +83,7 @@ struct Fake {
     switch: Hook<Plain>,
     wait_idle: Hook<Wait>,
     leftovers: Hook<Leftovers>,
+    on_quit: Hook<Leftovers>,
 }
 
 impl Default for Fake {
@@ -101,6 +102,7 @@ impl Default for Fake {
             switch: Mutex::new(Arc::new(|| Ok(()))),
             wait_idle: Mutex::new(Arc::new(|| true)),
             leftovers: Mutex::new(Arc::new(|| {})),
+            on_quit: Mutex::new(Arc::new(|| {})),
         }
     }
 }
@@ -146,6 +148,7 @@ impl Deps for Deps_ {
     }
     fn quit(&self) {
         self.0.call("quit");
+        hook(&self.0.on_quit)()
     }
     fn open_url(&self, url: &str) {
         self.0.call(format!("open_url {url}"));
@@ -330,7 +333,8 @@ fn gate() -> (mpsc::Sender<()>, Arc<dyn Fn() + Send + Sync>) {
     (
         tx,
         Arc::new(move || {
-            let _ = rx.lock().unwrap().recv();
+            // bounded, so a failed assertion fails the test instead of hanging it
+            let _ = rx.lock().unwrap().recv_timeout(Duration::from_secs(10));
         }),
     )
 }
@@ -1028,6 +1032,49 @@ mod install {
 
 mod cancel {
     use super::*;
+
+    // between steps: the one lock means no step, no hand-over and no error follows the cancel
+    #[test]
+    fn a_cancel_between_steps_stops_before_the_hand_over() {
+        let t = Test::new();
+        let updater = Arc::new(OnceLock::<Updater>::new());
+        let inside = updater.clone();
+        set(
+            &t.fake.unpack,
+            Arc::new(move || {
+                inside.get().unwrap().cancel();
+                Ok(())
+            }),
+        );
+        let _ = updater.set(t.checked());
+        let u = updater.get().unwrap();
+        u.install(v("1.0.0-rc.6"), false);
+        assert_eq!(u.progress(), None);
+        assert_eq!(t.progresses().last(), Some(&None));
+        assert!(t.fake.called("switch").is_empty());
+        assert!(t.fake.called("quit").is_empty());
+        assert!(!t.staging.exists());
+    }
+
+    // the Restarting message stays while Grace quits
+    #[test]
+    fn a_cancel_while_grace_quits_does_nothing() {
+        let t = Test::new();
+        let updater = Arc::new(OnceLock::<Updater>::new());
+        let inside = updater.clone();
+        set(&t.fake.on_quit, Arc::new(move || inside.get().unwrap().cancel()));
+        let _ = updater.set(t.checked());
+        let u = updater.get().unwrap();
+        u.install(v("1.0.0-rc.6"), false);
+        assert!(matches!(
+            u.progress(),
+            Some(UpdateProgress::Step {
+                step: UpdateStep::Restart,
+                ..
+            })
+        ));
+        assert_ne!(t.progresses().last(), Some(&None));
+    }
 
     #[test]
     fn removes_the_staging_folder_and_clears_progress_r8_6() {

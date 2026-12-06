@@ -74,6 +74,7 @@ impl Abort {
 /// The updater's outside world (`UpdaterDeps`; P5 plan, porting rule 1). The app gives what only it knows; the rest
 /// is the real thing unless a test gives a fake.
 pub trait Deps: Send + Sync + 'static {
+    /// Must only send: never block, and never call back into the `Updater`, which holds its own locks over it.
     fn emit(&self, event: AppEvent);
     /// Whether the runner is discovering or running: an update would kill it.
     fn is_busy(&self) -> bool;
@@ -456,8 +457,9 @@ impl Updater {
             self.show(&abort, failed);
             return;
         }
-        drop(job);
+        // the job stays until Grace has quit: a cancel then still finds the hand-over begun
         deps.quit();
+        drop(job);
     }
 
     /// The steps of an install, up to the switch script running on its own.

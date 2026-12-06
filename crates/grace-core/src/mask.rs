@@ -196,6 +196,7 @@ impl Masker {
     /// - A field that is an enum (a layout, a node kind, a step status, a variable's kind, a build tool, ...) is not
     ///   masked: its values are Grace's own words, and a secret equal to one would turn it into `****`, which the
     ///   window cannot read.
+    /// - A `Version` is not masked either (a release's, a setting's, a progress's): it is digits, not run text.
     /// - A row's values under an Examples column, and the rows of an environment, are masked whatever the column or
     ///   the environment is called. The TypeScript leaves a value alone when its *key* is in `EXACT`, so a column named
     ///   `status` or an environment named `env` kept its secrets.
