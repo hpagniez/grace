@@ -49,10 +49,14 @@ describe.skipIf(!zip)("1.0.0-rc.9's updater on the GPUI zip", () => {
 
   afterAll(() => {
     if (!install) return;
-    // the GPUI Grace the switch started, and anything it started, all run from the install folder
+    // the script, if a failure left it running, by the id it wrote; then the GPUI Grace it started and anything that
+    // Grace started, all running from the install folder
+    const switching = path.join(`${install}.update`, "switching");
+    const pid = existsSync(switching) ? readFileSync(switching, "utf8").trim() : "";
     powershell(
-      "Get-Process | Where-Object { $p = $_.Path; $p -and $p.StartsWith($env:INSTALL + '\\', 'OrdinalIgnoreCase') } | Stop-Process -Force",
-      { INSTALL: install },
+      "if ($env:SCRIPT) { Stop-Process -Id $env:SCRIPT -Force -ErrorAction SilentlyContinue }; " +
+        "Get-Process | Where-Object { $p = $_.Path; $p -and $p.StartsWith($env:INSTALL + '\\', 'OrdinalIgnoreCase') } | Stop-Process -Force -ErrorAction SilentlyContinue",
+      { INSTALL: install, SCRIPT: /^\d+$/.test(pid) ? pid : "" },
     );
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
   });
@@ -121,11 +125,13 @@ describe.skipIf(!zip)("1.0.0-rc.9's updater on the GPUI zip", () => {
       const failure = existsSync(result) ? readFileSync(result, "utf8") : "";
       // rc.9's script ends with GPUI Grace in place only once that Grace wrote `started`
       expect(existsSync(path.join(install, "resources", "jre")), failure).toBe(true);
-      expect(readFileSync(path.join(`${install}.old`, "Grace.exe"), "utf8")).toBe("rc.8");
       expect(existsSync(path.join(data, "backups", "1.0.0-rc.8", "backup.json"))).toBe(true);
       // GPUI Grace takes the result once its last project is reopened
       const taken = await until(() => !existsSync(result), 60);
       expect(taken, existsSync(result) ? readFileSync(result, "utf8") : "").toBe(true);
+      // and, once the script has ended, removes what it left: rc.8 in .old and the staging folder (R10.8)
+      const cleared = await until(() => !existsSync(`${install}.old`) && !existsSync(staging), 60);
+      expect(cleared, "GPUI Grace removed rc.9's leftovers").toBe(true);
     },
   );
 });
