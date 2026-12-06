@@ -7,7 +7,7 @@ use crate::karate::tree::{build_tree, leaf_keys};
 use crate::model::env::PropertyListsView;
 use crate::model::events::{Paused, ScenarioUpdate};
 use crate::model::node::Layout;
-use crate::model::updates::{Release, UpdateProgress, UpdateSettings, UpdateView};
+use crate::model::updates::{Channel, Release, UpdateProgress, UpdateSettings, UpdateView};
 use indexmap::IndexMap;
 use serde_json::json;
 use std::path::Path;
@@ -880,6 +880,71 @@ mod reduce {
         fn start_empty() {
             let s = AppState::new();
             assert_eq!((s.updates, s.update_prompt, s.update_progress), (None, None, None));
+        }
+
+        fn rc(n: u32) -> Release {
+            Release {
+                version: format!("1.0.0-rc.{n}").parse().unwrap(),
+                ..release()
+            }
+        }
+
+        fn view(releases: Option<Vec<Release>>) -> UpdateView {
+            UpdateView {
+                running: "1.0.0-rc.5".into(),
+                packaged: true,
+                settings: UpdateSettings::default(),
+                releases,
+                checking: false,
+                error: None,
+                backups: Vec::new(),
+            }
+        }
+
+        /// `latestAvailable` (`updateState.ts`): the latest on the channel when above the running version (R3.2).
+        #[test]
+        fn the_latest_available_is_the_newest_on_the_channel_above_the_running_version() {
+            let rs = || Some(vec![rc(6), rc(5), rc(4)]);
+            assert_eq!(view(rs()).latest_available(), Some("1.0.0-rc.6".parse().unwrap()));
+            // a skipped version keeps the marker (R4.3)
+            let mut skipped = view(rs());
+            skipped.settings.skipped = Some("1.0.0-rc.6".parse().unwrap());
+            assert_eq!(skipped.latest_available(), Some("1.0.0-rc.6".parse().unwrap()));
+            // nothing newer, none listed, or a stable channel with only release candidates
+            assert_eq!(view(Some(vec![rc(5), rc(4)])).latest_available(), None);
+            assert_eq!(view(None).latest_available(), None);
+            let mut stable = view(rs());
+            stable.settings.channel = Some(Channel::Stable);
+            assert_eq!(stable.latest_available(), None);
+            // a running version that is not one: nothing to compare
+            let mut odd = view(rs());
+            odd.running = "dev".into();
+            assert_eq!(odd.latest_available(), None);
+        }
+
+        /// `updateBlocked` (`updateState.ts`): a run first, then a build that is not packaged (R6.4, R13.1).
+        #[test]
+        fn an_update_is_blocked_by_a_run_first_then_by_a_build_that_is_not_packaged() {
+            let mut s = AppState::new();
+            assert_eq!(s.update_blocked(), None, "no view yet");
+            s.updates = Some(view(None));
+            assert_eq!(s.update_blocked(), None);
+            s.busy = true;
+            assert_eq!(s.update_blocked(), Some("Finish or cancel the run first"));
+            s.busy = false;
+            s.run.active = true;
+            assert_eq!(s.update_blocked(), Some("Finish or cancel the run first"));
+            s.updates = Some(UpdateView {
+                packaged: false,
+                ..view(None)
+            });
+            assert_eq!(
+                s.update_blocked(),
+                Some("Finish or cancel the run first"),
+                "the run comes first"
+            );
+            s.run.active = false;
+            assert_eq!(s.update_blocked(), Some("Updates install only in the packaged app"));
         }
 
         #[test]

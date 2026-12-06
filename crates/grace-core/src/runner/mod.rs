@@ -87,7 +87,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -363,6 +363,8 @@ struct Inner {
     /// Signalled when the phase goes back to idle, for `dispose` and `wait_idle`.
     idle: Condvar,
     ctl: Mutex<Control>,
+    /// The app's updater, once it is made (P5): it is made with this runner's busy state, so it comes after.
+    updater: OnceLock<crate::updates::Updater>,
     /// The debug run, while one goes on.
     debug: Mutex<Option<DebugRun>>,
     /// The environment Java's is made from; None is Grace's own. Tests set it, never `std::env::set_var`.
@@ -419,12 +421,26 @@ impl Runner {
             this: this.clone(),
             idle: Condvar::new(),
             ctl: Mutex::new(Control::default()),
+            updater: OnceLock::new(),
             debug: Mutex::new(None),
             #[cfg(test)]
             parent_env: Mutex::new(None),
             #[cfg(test)]
             spawn_hook: Mutex::new(None),
         }))
+    }
+
+    /// Gives the runner the app's updater, which the window's update calls reach; the first one stays.
+    pub fn attach_updater(&self, updater: crate::updates::Updater) {
+        let _ = self.0.updater.set(updater);
+    }
+
+    pub fn updater(&self) -> Option<&crate::updates::Updater> {
+        self.0.updater.get()
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.0.data_dir
     }
 
     /// True only if the folder is now the open project, which is then saved first in the recent list and as the last

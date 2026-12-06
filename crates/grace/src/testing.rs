@@ -227,6 +227,31 @@ pub fn tree(n: usize) -> TestNode {
 }
 
 /// A project open at `root`, with `tests` tests and no run yet.
+/// A release as the API lists it: 218,557,130 bytes, a pre-release.
+pub fn release(version: &str) -> grace_core::model::updates::Release {
+    grace_core::model::updates::Release {
+        version: version.parse().unwrap(),
+        prerelease: true,
+        published_at: "2026-10-29T10:00:00Z".into(),
+        url: format!("https://github.com/hpagniez/grace/releases/download/v{version}/Grace-win32-x64-{version}.zip"),
+        size: 218_557_130,
+        sha256: "a".repeat(64),
+    }
+}
+
+/// What the updater tells the window, a packaged `running` build that has checked and found `listed`.
+pub fn update_view(running: &str, listed: &[&str]) -> grace_core::model::updates::UpdateView {
+    grace_core::model::updates::UpdateView {
+        running: running.into(),
+        packaged: true,
+        settings: grace_core::model::updates::UpdateSettings::default(),
+        releases: Some(listed.iter().map(|v| release(v)).collect()),
+        checking: false,
+        error: None,
+        backups: Vec::new(),
+    }
+}
+
 pub fn project(root: &str, layout: Layout, tests: usize) -> AppState {
     let mut s = AppState::new();
     s.loaded = true;

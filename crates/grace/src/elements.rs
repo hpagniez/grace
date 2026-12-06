@@ -234,6 +234,20 @@ fn labelled(
     }
 }
 
+/// A status bar item (`StatusBar.tsx`'s `item`): a ghost button as tall as the bar, as `ButtonSize::Bar` draws it, whose
+/// accessible name `name` is its own, not its content's, and whose content the caller gives.
+pub fn bar_item(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Button {
+    let l = ButtonSize::Bar.look();
+    Button::new(id)
+        .ghost()
+        .cursor_pointer()
+        .accessibility_label(name.into())
+        .h(px(l.height))
+        .px(px(l.pad))
+        .text_size(px(l.text))
+        .rounded(px(l.radius))
+}
+
 /// A button that reads as a link, as `link` of `ui.ts`: the text underlined, with no box of its own. Its text starts at
 /// the left, wrapped lines included: a button centres its text, and a long place centred line by line read as a
 /// broken paragraph (#220). `name` is its accessible name; `text` is what shows.

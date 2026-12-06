@@ -1,10 +1,17 @@
 //! The updater's part of Grace's start (`main.ts`; app updates R10.6, R10.8, R10.9): quit while a switch replaces this
 //! install, tell the switch this version's window showed, and remove what an ended switch left.
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use gpui::Global;
+use grace_core::model::events::AppEvent;
+use grace_core::runner::Runner;
+use grace_core::updates::check::update_feed;
 use grace_core::updates::preflight::is_grace_folder;
 use grace_core::updates::startup::{self, switch_in_progress};
+use grace_core::updates::{Config, Deps, Updater};
 
 /// The version running, `package.json`'s (`build.rs`), which a switch's plan names.
 pub const VERSION: &str = env!("GRACE_VERSION");
@@ -44,15 +51,102 @@ pub fn quit_for_the_switch() -> ! {
     std::process::exit(0)
 }
 
-/// R10.8: removes what an ended switch left beside the install folder, on a thread that ends with its work: it waits
-/// on the script's process, never polls (ADR 0030; Redesigns, `updates` (waits)).
-pub fn remove_leftovers(install: PathBuf) {
-    let spawned = std::thread::Builder::new()
-        .name("grace-leftovers".into())
-        .spawn(move || startup::remove_leftovers(&install, startup::LEFTOVERS_WAIT));
-    if let Err(e) = spawned {
-        eprintln!("the leftovers of an update are left for the next start: {e}");
+/// R10.8: the removal of what an ended switch left beside the install folder, on a thread that ends with its work: it
+/// waits on the script's process, never polls (ADR 0030; Redesigns, `updates` (waits)). An install waits for it
+/// (`Deps::leftovers`).
+#[derive(Default)]
+pub struct Leftovers(Mutex<Option<JoinHandle<()>>>);
+
+impl Leftovers {
+    pub fn start(&self, install: PathBuf) {
+        let spawned = std::thread::Builder::new()
+            .name("grace-leftovers".into())
+            .spawn(move || startup::remove_leftovers(&install, startup::LEFTOVERS_WAIT));
+        match spawned {
+            Ok(thread) => *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread),
+            Err(e) => eprintln!("the leftovers of an update are left for the next start: {e}"),
+        }
     }
+
+    /// Returns once the removal has ended; at once when none was started (an unpackaged build).
+    pub fn wait(&self) {
+        let thread = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// What the updater is given for this start (`main.ts`): the install folder, whether it is packaged and the feed.
+/// `feed` is `GRACE_UPDATE_FEED`'s value.
+pub fn config(data_dir: &Path, install: &Path, feed: Option<&str>) -> Config {
+    let packaged = packaged(install);
+    Config {
+        data_dir: data_dir.to_path_buf(),
+        install_dir: install.to_path_buf(),
+        // package.json's, which `build.rs` checks is a version
+        running: VERSION.parse().expect("GRACE_VERSION is a version"),
+        packaged,
+        feed: update_feed(feed, packaged),
+    }
+}
+
+/// The updater's outside world in the app: events to the window's channel, the runner's busy state, the removal of
+/// the last switch's leftovers, and links through the platform's seam (the UI thread, which `open_url` hops to).
+struct AppDeps {
+    runner: Runner,
+    events: crate::app::Events,
+    leftovers: Arc<Leftovers>,
+    links: async_channel::Sender<String>,
+}
+
+impl Deps for AppDeps {
+    fn emit(&self, event: AppEvent) {
+        let _ = self.events.try_send(event); // unbounded: never blocks, as the updater needs
+    }
+    fn is_busy(&self) -> bool {
+        self.runner.is_busy()
+    }
+    fn wait_idle(&self, limit: Duration) -> bool {
+        self.runner.wait_idle(limit)
+    }
+    fn leftovers(&self) {
+        self.leftovers.wait();
+    }
+    // shortcut: the process ends at once, with no window state saved; slice 9 quits the window's normal way
+    fn quit(&self) {
+        std::process::exit(0);
+    }
+    fn open_url(&self, url: &str) {
+        let _ = self.links.try_send(url.to_owned());
+    }
+}
+
+/// Gives `runner` its updater and returns the receiver of the links it opens, which the UI thread answers. None where
+/// Grace has no updater: Linux, which is not released, has one in the e2e build only (P5 plan, porting rule 4).
+pub fn attach(
+    runner: &Runner,
+    data_dir: &Path,
+    events: crate::app::Events,
+    leftovers: Arc<Leftovers>,
+) -> Option<async_channel::Receiver<String>> {
+    if !cfg!(any(windows, feature = "e2e")) {
+        return None;
+    }
+    let config = config(
+        data_dir,
+        &install_dir()?,
+        std::env::var("GRACE_UPDATE_FEED").ok().as_deref(),
+    );
+    let (links, opened) = async_channel::unbounded();
+    let deps = AppDeps {
+        runner: runner.clone(),
+        events,
+        leftovers,
+        links,
+    };
+    runner.attach_updater(Updater::new(config, Arc::new(deps)));
+    Some(opened)
 }
 
 /// Windows' side: every `unsafe` call of the updater's start.

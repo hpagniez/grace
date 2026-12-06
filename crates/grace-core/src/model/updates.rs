@@ -214,6 +214,19 @@ pub struct UpdateView {
     pub backups: Vec<Backup>,
 }
 
+impl UpdateView {
+    /// The latest version on the channel when it is above the running one (R3.2), whether skipped or not: the marker
+    /// shows for a skipped version too (`latestAvailable`).
+    pub fn latest_available(&self) -> Option<Version> {
+        let running: Version = self.running.parse().ok()?;
+        let latest = latest_on(
+            self.releases.as_deref().unwrap_or_default(),
+            channel_of(&self.settings, &running),
+        )?;
+        (latest.version > running).then_some(latest.version)
+    }
+}
+
 /// A step of an install (R8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

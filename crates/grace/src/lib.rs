@@ -39,6 +39,7 @@ pub mod tooltip;
 pub mod tree;
 pub mod trends;
 pub mod ui;
+pub mod update_modal;
 pub mod updates;
 pub mod variables;
 pub mod window;
@@ -119,10 +120,11 @@ pub fn run() {
         if let Some(dir) = &install {
             cx.set_global(updates::MarkStarted(dir.clone()));
         }
-        let grace = app::new_app(data_dir.clone(), vendor, seams(), cx);
+        let leftovers = Arc::new(updates::Leftovers::default());
+        let grace = app::new_app(data_dir.clone(), vendor, seams(), Arc::clone(&leftovers), cx);
         let handle = window::open(grace.clone(), data_dir, cx);
         if let Some(dir) = install {
-            updates::remove_leftovers(dir);
+            leftovers.start(dir);
         }
         if let Some(primary) = primary {
             let (tx, rx) = async_channel::unbounded::<()>();
