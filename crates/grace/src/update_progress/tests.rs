@@ -1,0 +1,233 @@
+//! `UpdateProgress.test.tsx`, test for test, on the app's window with GPUI Kit's `Root` around it, where the dialog
+//! opens. What a screen reader is told is the e2e tests' (`grace-e2e/tests/updates.rs`).
+use super::*;
+use crate::testing::{self, Harness, update_view};
+use crate::window::GraceWindow;
+use gpui::{TestAppContext, VisualTestContext};
+use gpui_component::Root;
+use grace_core::model::updates::UpdateStep;
+use grace_core::state::AppState;
+
+fn window(cx: &mut TestAppContext, progress: Option<UpdateProgress>) -> (Harness, VisualTestContext) {
+    let mut state = AppState::new();
+    state.loaded = true;
+    state.updates = Some(update_view("1.0.0-rc.5", &["1.0.0-rc.6", "1.0.0-rc.5"]));
+    let data_dir = std::env::temp_dir().join(format!("grace-progress-{}", std::process::id()));
+    let (h, _) = testing::open_in(cx, data_dir, 1200., state, |_, _, _| {
+        Box::new(|_, _, _| gpui::div().into_any_element())
+    });
+    let grace = h.grace.clone();
+    let window = cx.add_window(move |window, cx| {
+        let view = cx.new(|cx| GraceWindow::with_grace(grace, window, cx));
+        Root::new(view, window, cx)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.simulate_resize(gpui::size(px(1200.), px(700.)));
+    h.update(&mut vcx, |s| s.loaded = true);
+    if progress.is_some() {
+        set(&h, &mut vcx, progress);
+    }
+    (h, vcx)
+}
+
+fn set(h: &Harness, cx: &mut VisualTestContext, progress: Option<UpdateProgress>) {
+    h.update(cx, |s| s.update_progress = progress);
+    cx.run_until_parked();
+}
+
+fn step(step: UpdateStep, received: u64, rollback: bool) -> UpdateProgress {
+    UpdateProgress::Step {
+        version: if rollback { "1.0.0-rc.4" } else { "1.0.0-rc.6" }.into(),
+        rollback,
+        step,
+        received,
+        total: 218_557_130,
+    }
+}
+
+fn download(received: u64) -> UpdateProgress {
+    step(UpdateStep::Download, received, false)
+}
+
+fn failed(error: &str) -> UpdateProgress {
+    UpdateProgress::Error {
+        version: "1.0.0-rc.6".into(),
+        rollback: false,
+        error: error.into(),
+    }
+}
+
+fn up(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("update-progress").is_some()
+}
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let b = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is drawn"));
+    cx.simulate_click(b.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn view(cx: &mut VisualTestContext) -> Entity<UpdateProgressView> {
+    cx.update(|window, cx| {
+        let root = window.root::<Root>().flatten().expect("the root");
+        let me = root
+            .read(cx)
+            .view()
+            .clone()
+            .downcast::<GraceWindow>()
+            .expect("Grace's window");
+        me.read(cx)
+            .update_progress
+            .as_ref()
+            .expect("the dialog is up")
+            .1
+            .clone()
+    })
+}
+
+fn cancel_focused(cx: &mut VisualTestContext) -> bool {
+    let handle = view(cx).read_with(cx, |v, _| v.cancel_focus.clone());
+    cx.update(|window, _| handle.is_focused(window))
+}
+
+/// "is closed until an install is under way"
+#[gpui::test]
+fn is_closed_until_an_install_is_under_way(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, None);
+    assert!(!up(&mut cx));
+    set(&h, &mut cx, Some(download(0)));
+    assert!(up(&mut cx));
+    set(&h, &mut cx, None);
+    assert!(!up(&mut cx));
+}
+
+/// "names an update and a rollback"
+#[test]
+fn names_an_update_and_a_rollback() {
+    assert_eq!(title_text(&download(0)), "Updating to 1.0.0-rc.6");
+    assert_eq!(
+        title_text(&step(UpdateStep::Download, 0, true)),
+        "Rolling back to 1.0.0-rc.4"
+    );
+}
+
+/// "shows the download in whole MB, then the check and the unpack (R8)"
+#[test]
+fn shows_the_download_in_whole_mb_then_the_check_and_the_unpack() {
+    let p = download(92_000_000);
+    assert_eq!(step_text(&p), "Downloading… 92 of 219 MB");
+    assert_eq!(bar_value(&p), Some(42));
+    let check = step(UpdateStep::Check, 0, false);
+    assert_eq!(step_text(&check), "Checking…");
+    let unpack = step(UpdateStep::Unpack, 0, false);
+    assert_eq!(step_text(&unpack), "Unpacking…");
+    assert_eq!(bar_value(&unpack), None);
+    assert_eq!(bar_value(&download(u64::MAX)), Some(100));
+}
+
+/// "shows the hand-over without Cancel: it cannot be stopped (R8.5)"
+#[gpui::test]
+fn shows_the_hand_over_without_cancel(cx: &mut TestAppContext) {
+    let restart = step(UpdateStep::Restart, 0, false);
+    assert_eq!(step_text(&restart), "Restarting Grace…");
+    let (h, mut cx) = window(cx, Some(restart));
+    assert!(up(&mut cx));
+    assert!(cx.debug_bounds("update-cancel").is_none());
+    cx.simulate_keystrokes("escape");
+    assert!(up(&mut cx));
+    assert!(!h.backend.calls().contains(&"cancel_update".to_string()));
+}
+
+/// "focuses Close when the hand-over fails (R4.6)"
+#[gpui::test]
+fn focuses_close_when_the_hand_over_fails(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, Some(step(UpdateStep::Restart, 0, false)));
+    set(&h, &mut cx, Some(failed("The switch script did not start")));
+    assert!(cx.debug_bounds("update-cancel").is_some());
+    assert_eq!(button_text(Some(&failed("x"))), "Close");
+    assert!(cancel_focused(&mut cx));
+}
+
+/// "Cancel stops the install"
+#[gpui::test]
+fn cancel_stops_the_install(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, Some(download(1)));
+    assert_eq!(button_text(Some(&download(1))), "Cancel");
+    assert!(cancel_focused(&mut cx));
+    click(&mut cx, "update-cancel");
+    assert_eq!(h.backend.calls(), ["cancel_update"]);
+}
+
+/// "Escape does nothing while a step runs"
+#[gpui::test]
+fn escape_does_nothing_while_a_step_runs(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, Some(download(1)));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape");
+    assert!(up(&mut cx));
+    assert_eq!(h.backend.calls(), Vec::<String>::new());
+}
+
+/// "shows a failure with its release page and Close"
+#[gpui::test]
+fn shows_a_failure_with_its_release_page_and_close(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, Some(download(1)));
+    let error = "The download was damaged. Try again, or use the release page.";
+    set(&h, &mut cx, Some(failed(error)));
+    assert!(cx.debug_bounds("update-error").is_some());
+    assert!(cx.debug_bounds("update-bar").is_none());
+    click(&mut cx, "update-release-page");
+    assert_eq!(h.backend.calls(), ["whats_new 1.0.0-rc.6"]);
+    assert!(cancel_focused(&mut cx)); // the focused Cancel became Close
+    click(&mut cx, "update-cancel");
+    assert_eq!(h.backend.calls(), ["whats_new 1.0.0-rc.6", "cancel_update"]);
+}
+
+/// "Escape closes a failure's message"
+#[gpui::test]
+fn escape_closes_a_failures_message(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, Some(failed("Nope")));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(h.backend.calls(), ["cancel_update"]);
+}
+
+/// R4.6: "gives focus back to where it was when it closes"
+#[gpui::test]
+fn gives_focus_back_to_where_it_was_when_it_closes(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, None);
+    let before = cx.update(|window, cx| {
+        let root = window.root::<Root>().flatten().expect("the root");
+        let me = root.read(cx).view().clone().downcast::<GraceWindow>().unwrap();
+        let focus = me.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        focus
+    });
+    set(&h, &mut cx, Some(download(0)));
+    assert!(cancel_focused(&mut cx));
+    set(&h, &mut cx, None);
+    assert!(cx.update(|window, _| before.is_focused(window)));
+}
+
+/// "is a dialog-style box with a 16 px title and the run's bar (spec R19.1, R14.1)": the download fills the bar, the
+/// other steps cross it with the waiting stripe
+#[gpui::test]
+fn the_download_fills_the_bar_and_the_other_steps_show_the_stripe(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, Some(download(92_000_000)));
+    assert!(cx.debug_bounds("update-fill").is_some());
+    assert!(cx.debug_bounds("update-stripe").is_none());
+    let bar = cx.debug_bounds("update-bar").unwrap();
+    let fill = cx.debug_bounds("update-fill").unwrap();
+    assert!((fill.size.width / bar.size.width - 0.42).abs() < 0.01);
+    set(&h, &mut cx, Some(step(UpdateStep::Unpack, 0, false)));
+    assert!(cx.debug_bounds("update-fill").is_none());
+    assert!(cx.debug_bounds("update-stripe").is_some());
+}
+
+/// "keeps its words while it fades out (R5.2)"
+#[gpui::test]
+fn keeps_its_words_after_the_state_clears(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, Some(download(92_000_000)));
+    let v = view(&mut cx);
+    set(&h, &mut cx, None);
+    assert_eq!(v.read_with(&cx, |v, _| v.shown().cloned()), Some(download(92_000_000)));
+}

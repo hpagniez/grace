@@ -295,3 +295,28 @@ pub fn open_switch_demo(
     };
     crate::switch_dialog::open(grace, target, "1.0.0-rc.9".into(), Some(backup), window, cx);
 }
+
+/// `GRACE_E2E_VIEW=progress-download`, `progress-unpack`, `progress-restart` or `progress-failed`: the window opens
+/// with the install's progress dialog already up, for the screenshots. An e2e build is not packaged and installs
+/// nothing (R13.1), so no test reaches the dialog by an install.
+pub fn progress_demo() -> Option<grace_core::model::updates::UpdateProgress> {
+    use grace_core::model::updates::{UpdateProgress, UpdateStep};
+    let step = |step, received| UpdateProgress::Step {
+        version: "1.0.0-rc.99".into(),
+        rollback: false,
+        step,
+        received,
+        total: 218_557_130,
+    };
+    match std::env::var("GRACE_E2E_VIEW").as_deref() {
+        Ok("progress-download") => Some(step(UpdateStep::Download, 92_000_000)),
+        Ok("progress-unpack") => Some(step(UpdateStep::Unpack, 0)),
+        Ok("progress-restart") => Some(step(UpdateStep::Restart, 0)),
+        Ok("progress-failed") => Some(UpdateProgress::Error {
+            version: "1.0.0-rc.99".into(),
+            rollback: false,
+            error: "The download was damaged. Try again, or use the release page.".into(),
+        }),
+        _ => None,
+    }
+}

@@ -1248,3 +1248,26 @@ fn screens_switch_dialog() {
         }
     }
 }
+
+/// The install's progress dialog, in each of its looks: the window opens with it up (`GRACE_E2E_VIEW`). The build
+/// before has no such view: its pictures are of the window as it was.
+#[test]
+#[ignore = "takes screenshots; run with scripts/e2e-gpui.sh screens_"]
+fn screens_update_progress() {
+    for dark in [false, true] {
+        for (view, name, button) in [
+            ("progress-download", "update-progress-download", "Cancel"),
+            ("progress-unpack", "update-progress-unpack", "Cancel"),
+            ("progress-restart", "update-progress-restart", "Cancel"),
+            ("progress-failed", "update-progress-failed", "Close"),
+        ] {
+            let app = App::launch_with_settings(&look(json!({}), dark), &[("GRACE_E2E_VIEW", view)]).unwrap();
+            // the hand-over has no Cancel, and a build that cannot show the dialog none at all: wait, then shoot
+            let _ = app.wait_for("the dialog", Duration::from_secs(5), |t| {
+                t.find(&Role::Button, button).is_some()
+            });
+            shot(&app, &themed(name, dark));
+            app.stop();
+        }
+    }
+}

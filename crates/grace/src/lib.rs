@@ -41,6 +41,7 @@ pub mod tree;
 pub mod trends;
 pub mod ui;
 pub mod update_modal;
+pub mod update_progress;
 pub mod updates;
 pub mod variables;
 pub mod window;

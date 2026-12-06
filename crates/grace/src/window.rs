@@ -70,6 +70,8 @@ pub struct GraceWindow {
         Rc<Cell<bool>>,
         Entity<crate::update_modal::UpdateModal>,
     )>,
+    /// The progress dialog while an install shows one, and whether its dialog is still open (`update_progress::open`).
+    pub(crate) update_progress: Option<(Rc<Cell<bool>>, Entity<crate::update_progress::UpdateProgressView>)>,
     _motion: Option<gpui::Subscription>,
     _debug_keys: Option<gpui::Subscription>,
 }
@@ -94,6 +96,7 @@ impl GraceWindow {
             details: None,
             settings: None,
             update_modal: None,
+            update_progress: None,
             _motion: None,
             _debug_keys: None,
         }
@@ -102,7 +105,18 @@ impl GraceWindow {
     /// The window on `grace`, redrawn when its state changes, its bounds saved in `data_dir`.
     pub fn with_grace(grace: Entity<Grace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_in(&grace, window, |this, _, window, cx| {
-            this.sync_update_modal(window, cx);
+            // the dialog that goes closes first: closing takes the top one, and the one that comes opens last
+            if this
+                .grace
+                .as_ref()
+                .is_some_and(|g| g.read(cx).state.update_progress.is_some())
+            {
+                this.sync_update_modal(window, cx);
+                this.sync_update_progress(window, cx);
+            } else {
+                this.sync_update_progress(window, cx);
+                this.sync_update_modal(window, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -152,6 +166,27 @@ impl GraceWindow {
                 )
             }));
             cx.notify();
+        }
+    }
+
+    /// The progress dialog is up while the updater has a progress, a step or a failure (R8); opened and closed as the
+    /// state changes, never on a frame. Escape closes a failure's message by itself, which clears the flag.
+    fn sync_update_progress(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grace) = self.grace.clone() else {
+            return;
+        };
+        let want = grace.read(cx).state.update_progress.is_some();
+        let up = self.update_progress.as_ref().is_some_and(|(open, _)| open.get());
+        if want == up {
+            return;
+        }
+        if let Some((open, _)) = self.update_progress.take()
+            && open.replace(false)
+        {
+            gpui_component::WindowExt::close_dialog(window, cx);
+        }
+        if want {
+            self.update_progress = Some(crate::update_progress::open(&grace, window, cx));
         }
     }
 
@@ -670,6 +705,37 @@ fn e2e_display(_cx: &App) -> Option<gpui::DisplayId> {
     None
 }
 
+/// The window's close path (WS-09, WB-03): its bounds saved, a run cancelled and Java ended, then the app quits. Ask
+/// nothing: the updater refused an install while a run went on.
+fn close(dir: &Path, frame: &Frame, grace: &Entity<Grace>, window: &mut Window, cx: &mut App) {
+    save_bounds(dir, &window_state(window, frame, cx));
+    let dispose = grace.read(cx).dispose(cx);
+    cx.spawn(async move |cx| {
+        dispose.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// Answers the updater's hand-over (R8, `Deps::quit`), which asks from its own thread, with the close path on the UI
+/// thread. Waits on the channel, never polls (ADR 0030); it ends with the window.
+pub fn watch_quit(
+    requests: async_channel::Receiver<()>,
+    dir: PathBuf,
+    frame: Rc<Frame>,
+    grace: Entity<Grace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window
+        .spawn(cx, async move |cx| {
+            if requests.recv().await.is_ok() {
+                let _ = cx.update(|window, cx| close(&dir, &frame, &grace, window, cx));
+            }
+        })
+        .detach();
+}
+
 /// Opens Grace's window on `grace`: GPUI Kit's `Root` (dialogs, tooltips, text selection) around it, the theme
 /// following the saved Appearance and the system's. Closing it saves its bounds, cancels a run and waits for Java to
 /// end, then quits (WS-09, WB-03).
@@ -685,20 +751,29 @@ pub fn open(grace: Entity<Grace>, data_dir: PathBuf, cx: &mut App) -> WindowHand
             gallery.read(cx).focus.clone().focus(window, cx);
             return cx.new(|cx| Root::new(gallery, window, cx));
         }
-        let closing = grace.clone();
-        let dir = data_dir.clone();
+        let (closing, dir) = (grace.clone(), data_dir.clone());
         let view = cx.new(|cx| GraceWindow::with_grace(grace, window, cx));
         let frame = view.read(cx).frame.clone();
+        if let Some(requests) = cx.try_global::<crate::updates::QuitRequests>().map(|q| q.0.clone()) {
+            watch_quit(requests, dir.clone(), Rc::clone(&frame), closing.clone(), window, cx);
+        }
         window.on_window_should_close(cx, move |window, cx| {
-            save_bounds(&dir, &window_state(window, &frame, cx));
-            let dispose = closing.read(cx).dispose(cx);
-            cx.spawn(async move |cx| {
-                dispose.await;
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
+            close(&dir, &frame, &closing, window, cx);
             false
         });
+        #[cfg(feature = "e2e")]
+        if let Some(progress) = crate::e2e::progress_demo() {
+            let grace = view.read(cx).grace.clone();
+            // after the window has its Root, which the dialog opens in
+            window.defer(cx, move |_, cx| {
+                if let Some(grace) = grace {
+                    grace.update(cx, |g, cx| {
+                        g.state_mut().update_progress = Some(progress);
+                        cx.notify();
+                    });
+                }
+            });
+        }
         #[cfg(feature = "e2e")]
         if let Some(rollback) = crate::e2e::switch_dialog_demo() {
             let grace = view.read(cx).grace.clone();
@@ -1405,5 +1480,30 @@ mod tests {
         drop(watched);
         send(&mut vcx, AppEvent::DebugResumed);
         assert!(vcx.update(|_, cx| crate::spin::asked(cx)) > 0, "the marks turn again");
+    }
+
+    /// R8 (AU-09): the updater's hand-over asks Grace to quit, from its own thread, and the window answers on the UI
+    /// thread with its close path: the bounds saved, the runner disposed, then the app quits. Nothing asks "a run is
+    /// going, quit?". Quitting the process itself (Java gone, the install folder free) is the by-hand check.
+    #[gpui::test]
+    fn a_quit_request_takes_the_window_close_path(cx: &mut TestAppContext) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (h, mut vcx) = crate::testing::open_in(
+            cx,
+            dir.path().to_path_buf(),
+            1200.,
+            grace_core::state::AppState::new(),
+            |_, _, _| Box::new(|_, _, _| gpui::div().into_any_element()),
+        );
+        let (quit, requests) = async_channel::unbounded::<()>();
+        let (grace, path) = (h.grace.clone(), dir.path().to_path_buf());
+        vcx.update(|window, cx| watch_quit(requests, path, Rc::default(), grace, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(h.backend.calls(), Vec::<String>::new(), "nothing before the request");
+        // as `Deps::quit` sends; the answer runs on the UI thread, where the receiver's task is
+        quit.try_send(()).unwrap();
+        vcx.run_until_parked();
+        assert_eq!(h.backend.calls(), ["dispose"]);
+        assert!(dir.path().join("settings.json").exists(), "the bounds are saved");
     }
 }

@@ -38,6 +38,12 @@ pub fn must_quit(install: &Path, running: &str) -> bool {
     packaged(install) && switch_in_progress(install, running)
 }
 
+/// The updater's asks to quit, once it has handed over to the switch script: the window answers each with its close
+/// path (`window::watch_quit`).
+pub struct QuitRequests(pub async_channel::Receiver<()>);
+
+impl Global for QuitRequests {}
+
 /// Set by a packaged Grace: the window writes `started` once its first frame has shown (R10.6).
 pub struct MarkStarted(pub PathBuf);
 
@@ -98,6 +104,7 @@ struct AppDeps {
     events: crate::app::Events,
     leftovers: Arc<Leftovers>,
     links: async_channel::Sender<String>,
+    quits: async_channel::Sender<()>,
 }
 
 impl Deps for AppDeps {
@@ -113,9 +120,9 @@ impl Deps for AppDeps {
     fn leftovers(&self) {
         self.leftovers.wait();
     }
-    // shortcut: the process ends at once, with no window state saved; slice 9 quits the window's normal way
+    // the window's close path, on the UI thread (`window::watch_quit`); never waits for it, as the updater holds its locks
     fn quit(&self) {
-        std::process::exit(0);
+        let _ = self.quits.try_send(()); // unbounded: never blocks
     }
     fn open_url(&self, url: &str) {
         let _ = self.links.try_send(url.to_owned());
@@ -129,7 +136,7 @@ pub fn attach(
     data_dir: &Path,
     events: crate::app::Events,
     leftovers: Arc<Leftovers>,
-) -> Option<async_channel::Receiver<String>> {
+) -> Option<(async_channel::Receiver<String>, QuitRequests)> {
     if !cfg!(any(windows, feature = "e2e")) {
         return None;
     }
@@ -139,14 +146,16 @@ pub fn attach(
         std::env::var("GRACE_UPDATE_FEED").ok().as_deref(),
     );
     let (links, opened) = async_channel::unbounded();
+    let (quits, quit_requests) = async_channel::unbounded();
     let deps = AppDeps {
         runner: runner.clone(),
         events,
         leftovers,
         links,
+        quits,
     };
     runner.attach_updater(Updater::new(config, Arc::new(deps)));
-    Some(opened)
+    Some((opened, QuitRequests(quit_requests)))
 }
 
 /// Windows' side: every `unsafe` call of the updater's start.

@@ -664,6 +664,15 @@ impl Grace {
         });
     }
 
+    /// Cancel of the progress dialog (R8): stops the install under way, or closes a failure's message. At once, ahead of
+    /// the install it stops, which holds the calls behind it.
+    pub fn cancel_update(&mut self, cx: &mut Context<Self>) {
+        self.at_once(cx, |b| {
+            b.cancel_update();
+            Ok(())
+        });
+    }
+
     /// Check for updates (R2.4): lasts up to the check's limit, so the calls after it wait only for its start; the
     /// updater sends `checking` and then what it found.
     pub fn check_updates(&mut self, cx: &mut Context<Self>) {
@@ -830,7 +839,8 @@ pub fn new_app(
     options.lookup_env = cfg!(feature = "e2e").then(Vec::new);
     let runner = Runner::with_options(options);
     // What's new, the release page: the updater asks from its thread, the UI thread opens it through the seam
-    if let Some(links) = crate::updates::attach(&runner, &data_dir, updates_tx, leftovers) {
+    if let Some((links, quits)) = crate::updates::attach(&runner, &data_dir, updates_tx, leftovers) {
+        cx.set_global(quits);
         let seams = Arc::clone(&seams);
         cx.spawn(async move |cx| {
             while let Ok(url) = links.recv().await {
