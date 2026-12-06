@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 pub mod history;
 pub mod properties;
+pub mod updates;
 
 #[cfg(target_os = "linux")]
 mod atspi_driver;
