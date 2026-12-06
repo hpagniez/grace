@@ -398,6 +398,10 @@ impl App {
         #[cfg(windows)]
         uia_driver::prepare()?;
         let mut cmd = Command::new(exe);
+        // its update check reads an empty feed, never GitHub, unless the test gives `GRACE_UPDATE_FEED`
+        if let Some(feed) = feed_for(&data, env)? {
+            cmd.env(FEED, feed);
+        }
         cmd.env("GRACE_USER_DATA", &data)
             .env("GRACE_E2E_SCREEN", "other")
             .env("GRACE_E2E_SEAMS", seams_file(&data));
@@ -818,6 +822,20 @@ fn java_under(dir: &Path) -> Vec<(u32, String)> {
 }
 
 /// The file the app reads its seams' answers from; a test writes it with `App::answer_folder`.
+/// The variable that points Grace's update check at a file or a local server (`check::update_feed`).
+const FEED: &str = "GRACE_UPDATE_FEED";
+
+/// The empty release feed a start reads when `env` gives none (as `e2e/helpers.ts` `launch()` does), written under
+/// the test's data folder, which goes with it; `None` when the test gives its own.
+fn feed_for(data: &Path, env: &[(&str, &str)]) -> Result<Option<PathBuf>> {
+    if env.iter().any(|(k, _)| *k == FEED) {
+        return Ok(None);
+    }
+    let file = data.join("e2e-feed.json");
+    std::fs::write(&file, "[]").map_err(|e| e.to_string())?;
+    Ok(Some(file))
+}
+
 fn seams_file(data: &Path) -> PathBuf {
     data.join("e2e-answers.json")
 }
@@ -868,6 +886,19 @@ fn retried<T>(during: Duration, mut read: impl FnMut() -> Result<T>) -> Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_reads_an_empty_feed_unless_the_test_gives_its_own() {
+        let data = fresh_data_dir().unwrap();
+        let none = feed_for(&data, &[("OTHER", "x")]).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&none).unwrap(), "[]");
+        assert!(
+            none.starts_with(&data),
+            "the feed is the test's own file, under its data folder"
+        );
+        assert_eq!(feed_for(&data, &[(FEED, "http://127.0.0.1:1/")]).unwrap(), None);
+        std::fs::remove_dir_all(data).unwrap();
+    }
 
     #[test]
     fn a_read_that_fails_once_is_tried_again() {

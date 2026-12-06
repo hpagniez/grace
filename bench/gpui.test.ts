@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { isGpui, parseProbe, readiness, seedWatch } from "./gpui.mjs";
+import { isGpui, parseProbe, readiness, seedSettings, seedWatch } from "./gpui.mjs";
 
 describe("parseProbe", () => {
   it("reads the line crates/grace/src/probe.rs prints", () => {
@@ -54,6 +54,15 @@ describe("a start with watch mode on", () => {
     expect(JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8"))).toEqual({
       lastProject: project,
       projects: { [project]: { watch: true } },
+      updates: { checkAtStartup: false },
+    });
+  });
+
+  it("never checks for updates at start, so a measure makes no request to GitHub", () => {
+    dir = mkdtempSync(path.join(tmpdir(), "grace-gpui-test-"));
+    seedSettings(dir);
+    expect(JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8"))).toEqual({
+      updates: { checkAtStartup: false },
     });
   });
 

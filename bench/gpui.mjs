@@ -29,6 +29,17 @@ export function parseProbe(line) {
   return m ? { name: m[1], ms: Number(m[2]) } : null;
 }
 
+/** What no measured start does: `bench/app.mjs` writes the same, so no bench makes a request to GitHub. */
+const NO_CHECK = { updates: { checkAtStartup: false } };
+
+/**
+ * Writes the `settings.json` of a start that does not check for updates.
+ * @param {string} dataDir
+ */
+export function seedSettings(dataDir) {
+  writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify(NO_CHECK));
+}
+
 /**
  * Writes the `settings.json` of a start with watch mode on: `project` as the last project, and watch on for it, keyed
  * by the same string, as `grace_core::settings` reads it.
@@ -36,7 +47,7 @@ export function parseProbe(line) {
  * @param {string} project an absolute path
  */
 export function seedWatch(dataDir, project) {
-  const settings = { lastProject: project, projects: { [project]: { watch: true } } };
+  const settings = { lastProject: project, projects: { [project]: { watch: true } }, ...NO_CHECK };
   writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify(settings));
 }
 
@@ -70,6 +81,7 @@ export async function startGpui(exe, { dataDir, watch, onSpawn } = {}) {
   const dir = dataDir ?? mkdtempSync(path.join(tmpdir(), "grace-bench-"));
   mkdirSync(dir, { recursive: true });
   if (watch !== undefined) seedWatch(dir, watch);
+  else seedSettings(dir);
   const t0 = Date.now();
   // No windowsHide: it would hide the app's window as well as a console.
   const child = spawn(exe, [], {
