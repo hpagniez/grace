@@ -297,7 +297,7 @@ fn a_failed_check_is_quiet() {
 }
 
 /// E-updates-16: no network when the startup check is off (R2.3). Windows only: it counts an HTTP feed's requests.
-/// Check for updates, on the Settings page, is slice 8's.
+/// Check for updates, on the Settings page, is `check_for_updates_on_the_settings_page_asks_once`.
 #[cfg(windows)]
 #[test]
 #[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
@@ -404,4 +404,227 @@ mod packaged {
         assert!(!install.started());
         assert!(install.staging.join("plan.json").exists());
     }
+}
+
+/// The settings of a person who skipped rc.99, so the startup modal does not cover the page.
+fn skipped_rc99() -> Value {
+    json!({ "updates": { "skipped": "1.0.0-rc.99" } })
+}
+
+/// Opens the Settings page, which opens on Updates (R6.1), once its check button is in the tree.
+fn open_updates(app: &App) -> Node {
+    app.press_named(Role::Button, "Settings").unwrap();
+    app.wait_for("Settings › Updates", WAIT, |t| {
+        has(t, Role::Button, "Check for updates") && has(t, Role::CheckBox, "Update automatically, without asking")
+    })
+    .unwrap()
+}
+
+fn named(tree: &Node, name: &str) -> bool {
+    tree.all().iter().any(|n| n.name == name)
+}
+
+/// E-updates-11: the default channel follows the running version (R1.3). The e2e build runs a release candidate.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn the_default_channel_follows_the_running_version() {
+    let app = App::launch().unwrap();
+    app.wait_for("the version", WAIT, |t| {
+        has(t, Role::Button, &format!("Grace {}", version()))
+    })
+    .unwrap();
+    let tree = open_updates(&app);
+    let channel = |name: &str| {
+        tree.find(&Role::RadioButton, name)
+            .unwrap_or_else(|| panic!("{}", tree.dump()))
+            .states
+            .checked
+    };
+    assert!(channel("Stable and pre-releases"));
+    assert!(!channel("Stable releases only"));
+}
+
+/// E-updates-12: the version list and the dev build's Install (R6.3, R6.4): the e2e build is not packaged, so every
+/// switch button is off and says why.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn the_version_list_and_the_dev_builds_install_button() {
+    let app = App::launch_with_settings(&skipped_rc99(), &[(FEED, &feed(&RC99))]).unwrap();
+    app.wait_for("the marker", WAIT, |t| has(t, Role::Button, &marker_name()))
+        .unwrap();
+    app.press_named(Role::Button, "Settings").unwrap();
+    let tree = app
+        .wait_for("the section", WAIT, |t| has(t, Role::Button, "Update to 1.0.0-rc.99"))
+        .unwrap();
+    // the release and the running version, which no release lists: a row each, with its tags
+    assert!(
+        named(&tree, "1.0.0-rc.99") && named(&tree, &version()),
+        "{}",
+        tree.dump()
+    );
+    assert!(named(&tree, "2026-10-29") && named(&tree, "pre-release") && named(&tree, "installed"));
+    let buttons = |name: &str| {
+        tree.all()
+            .into_iter()
+            .filter(|n| n.role == Role::Button && n.name == name)
+            .count()
+    };
+    assert_eq!(
+        (buttons("Install"), buttons("Roll back")),
+        (1, 0),
+        "the running row has no button"
+    );
+    let install = tree.find(&Role::Button, "Install").expect("Install").clone();
+    let update = tree
+        .find(&Role::Button, "Update to 1.0.0-rc.99")
+        .expect("Update")
+        .clone();
+    // On Linux the pinned AccessKit adapter drops a button's disabled state: a test there reads the tooltip only
+    if cfg!(windows) {
+        assert!(!install.states.enabled && !update.states.enabled);
+    }
+    app.hover(&install).unwrap();
+    app.wait_for_node(Role::Tooltip, PACKAGED_ONLY).unwrap();
+    app.press_named(Role::Button, "Install").ok();
+    assert!(app.opened_urls().is_empty());
+}
+
+/// E-updates-13: a channel change follows from the last check without a new request (R6.2). Windows only: it counts
+/// an HTTP feed's requests.
+#[cfg(windows)]
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn a_channel_change_follows_from_the_last_check_without_a_new_request() {
+    let server = grace_e2e::updates::FeedServer::start(&RC99);
+    let app = App::launch_with_settings(&skipped_rc99(), &[(FEED, &server.url)]).unwrap();
+    app.wait_for("the marker", WAIT, |t| has(t, Role::Button, &marker_name()))
+        .unwrap();
+    open_updates(&app);
+    let stable = app.wait_for_node(Role::RadioButton, "Stable releases only").unwrap();
+    app.click(&stable).unwrap();
+    app.wait_for("the marker gone", WAIT, |t| {
+        !named(t, "1.0.0-rc.99 available") && !named(t, &marker_name()) && !named(t, "1.0.0-rc.99")
+    })
+    .unwrap();
+    app.wait_until("the channel saved", WAIT, || saved(&app)["channel"] == "stable")
+        .unwrap();
+    assert_eq!(server.requests(), 1);
+}
+
+/// E-updates-14: Back returns to the open project unchanged (R6.1), and so does Escape.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn back_returns_to_the_open_project_unchanged() {
+    let dir = project("clean").unwrap();
+    let app = App::launch_with_settings(&json!({ "lastProject": dir.to_string_lossy() }), &[]).unwrap();
+    let in_project = |t: &Node| t.all().iter().any(|n| n.name.starts_with("tests, "));
+    app.wait_for("the project", WAIT, in_project).unwrap();
+    open_updates(&app);
+    // under the page the project view takes no clicks and no screen reader's attention
+    let tree = app.tree().unwrap();
+    assert!(
+        !in_project(&tree) && !has(&tree, Role::Button, "Run all"),
+        "{}",
+        tree.dump()
+    );
+    assert!(
+        has(&tree, Role::Button, &format!("Grace {}", version())),
+        "the status bar stays"
+    );
+    app.press_named(Role::Button, "Back").unwrap();
+    app.wait_for("the project again", WAIT, |t| {
+        in_project(t) && !has(t, Role::Button, "Back")
+    })
+    .unwrap();
+    // Escape goes back too
+    open_updates(&app);
+    app.key(Key::Escape).unwrap();
+    app.wait_for("the project again", WAIT, |t| {
+        in_project(t) && !has(t, Role::Button, "Back")
+    })
+    .unwrap();
+}
+
+/// E-updates-15: a failed check shows its reason in the settings (R2.5), and no modal.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn a_failed_check_shows_its_reason_in_the_settings() {
+    let missing = fresh_data_dir().unwrap().join("missing.json");
+    let app = App::launch_with(&[(FEED, &missing.to_string_lossy())]).unwrap();
+    app.wait_for("the version", WAIT, |t| {
+        has(t, Role::Button, &format!("Grace {}", version()))
+    })
+    .unwrap();
+    open_updates(&app);
+    app.press_named(Role::Button, "Check for updates").unwrap();
+    let tree = app
+        .wait_for("the reason", WAIT, |t| {
+            t.all()
+                .iter()
+                .any(|n| n.name.starts_with("Couldn't check for updates: "))
+        })
+        .unwrap();
+    assert!(modal_gone(&tree));
+}
+
+/// E-updates-06: what main refused over IPC has no counterpart here (a version is a `Version`, a channel a
+/// `Channel`, so an invalid request cannot be made, as E-appearance-06 and OE-07). Its valid half: What's new reaches
+/// the system's link seam, a channel change saves and hides the marker, and a build that is not packaged installs
+/// nothing.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn valid_update_requests_reach_the_updater() {
+    let app = App::launch_with(&[(FEED, &feed(&RC99))]).unwrap();
+    app.wait_for("the modal", WAIT, modal_up).unwrap();
+    app.press_named(Role::Button, "What's new").unwrap();
+    app.wait_until("the release page", WAIT, || {
+        app.opened_urls() == ["https://github.com/hpagniez/grace/releases/tag/v1.0.0-rc.99"]
+    })
+    .unwrap();
+    app.key(Key::Escape).unwrap();
+    app.wait_for("the modal gone", WAIT, modal_gone).unwrap();
+    open_updates(&app);
+    // the dev build installs nothing: Update is off with its reason
+    let tree = app.tree().unwrap();
+    let update = tree
+        .find(&Role::Button, "Update to 1.0.0-rc.99")
+        .expect("Update")
+        .clone();
+    app.hover(&update).unwrap();
+    app.wait_for_node(Role::Tooltip, PACKAGED_ONLY).unwrap();
+    let stable = app.wait_for_node(Role::RadioButton, "Stable releases only").unwrap();
+    app.click(&stable).unwrap();
+    app.wait_for("the marker gone", WAIT, |t| !named(t, "1.0.0-rc.99 available"))
+        .unwrap();
+    app.wait_until("the channel saved", WAIT, || saved(&app)["channel"] == "stable")
+        .unwrap();
+}
+
+/// E-updates-16's second half, and AU-10: Check for updates asks once, shows the marker and when it checked.
+#[cfg(windows)]
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn check_for_updates_on_the_settings_page_asks_once() {
+    let server = grace_e2e::updates::FeedServer::start(&RC99);
+    let app = App::launch_with_settings(
+        &json!({ "updates": { "checkAtStartup": false } }),
+        &[(FEED, &server.url)],
+    )
+    .unwrap();
+    let tree = open_updates(&app);
+    assert!(
+        !tree
+            .find(&Role::CheckBox, "Check for updates")
+            .expect("the box")
+            .states
+            .checked
+    );
+    assert!(named(&tree, "Check for updates to see other versions"));
+    nothing_appears(&app, "no request before the click", |_| server.requests() == 0);
+    app.press_named(Role::Button, "Check for updates").unwrap();
+    let tree = app
+        .wait_for("the marker", WAIT, |t| named(t, "1.0.0-rc.99 available"))
+        .unwrap();
+    assert_eq!(server.requests(), 1);
+    assert!(tree.all().iter().any(|n| n.name.starts_with("Last checked ")));
 }
