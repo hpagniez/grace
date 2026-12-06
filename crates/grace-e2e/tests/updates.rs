@@ -204,12 +204,16 @@ fn skipping_a_version_keeps_the_marker_but_not_the_modal() {
         "{}",
         tree.dump()
     );
-    first
-        .wait_for("Update and restart focused", WAIT, |t| {
-            t.find(&Role::Button, "Update and restart")
-                .is_some_and(|b| b.states.focused)
-        })
-        .unwrap();
+    // A dialog in a window that is not the active one never takes the focus (#301), and under Xvfb no click has made
+    // this one active: the focus is proved on Windows here, and headless by `update_modal::tests`
+    if cfg!(windows) {
+        first
+            .wait_for("Update and restart focused", WAIT, |t| {
+                t.find(&Role::Button, "Update and restart")
+                    .is_some_and(|b| b.states.focused)
+            })
+            .unwrap();
+    }
     first.press_named(Role::Button, "Skip this version").unwrap();
     first.wait_for("the modal gone", WAIT, modal_gone).unwrap();
     first

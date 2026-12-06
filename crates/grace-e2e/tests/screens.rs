@@ -1145,9 +1145,8 @@ fn screens_update_marker() {
 fn screens_update_modal() {
     for dark in [false, true] {
         let app = update_app(dark);
-        app.wait_for("the focused button", WAIT, |t| {
-            t.find(&Role::Button, "Update and restart")
-                .is_some_and(|b| b.states.focused)
+        app.wait_for("the modal", WAIT, |t| {
+            t.find(&Role::Button, "Update and restart").is_some()
         })
         .unwrap();
         shot(&app, &themed("update-modal", dark));
@@ -1158,7 +1157,15 @@ fn screens_update_modal() {
 /// A project open, with rc.99 on offer from a feed file.
 fn update_app(dark: bool) -> App {
     let dir = project("clean").unwrap();
-    let feed = grace_e2e::updates::feed_file(&[("1.0.0-rc.99", true)]);
+    // written here, not by `grace_e2e::updates`: the base's `grace-e2e` builds this file for the before shots
+    let feed = std::env::temp_dir().join(format!("grace-screens-feed-{}.json", std::process::id()));
+    let asset = "Grace-win32-x64-1.0.0-rc.99.zip";
+    let release = json!([{
+        "tag_name": "v1.0.0-rc.99", "draft": false, "prerelease": true, "published_at": "2026-10-29T10:00:00Z",
+        "assets": [{ "name": asset, "size": 218_557_130, "digest": format!("sha256:{}", "a".repeat(64)),
+            "browser_download_url": format!("https://github.com/hpagniez/grace/releases/download/v1.0.0-rc.99/{asset}") }],
+    }]);
+    std::fs::write(&feed, release.to_string()).unwrap();
     let settings = look(json!({ "lastProject": dir.to_string_lossy() }), dark);
     App::launch_with_settings(&settings, &[("GRACE_UPDATE_FEED", &feed.to_string_lossy())]).unwrap()
 }

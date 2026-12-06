@@ -118,7 +118,9 @@ impl UpdateModal {
 impl Render for UpdateModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_pending) {
-            window.focus(&self.update_focus, cx);
+            // Kit gives the dialog its own focus once it is open, after this frame: the button takes it from there
+            let focus = self.update_focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
         }
         let version = self.release.version;
         let text = SharedString::from(body_text(&self.running, &self.release));
