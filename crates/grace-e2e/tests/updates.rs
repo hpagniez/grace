@@ -751,7 +751,7 @@ fn the_progress_dialog_waits_without_a_value_and_has_no_cancel_at_the_hand_over(
     assert_eq!(bar.value, None);
     assert!(has(&tree, Role::Button, "Cancel"));
     let (_app, tree) = progress("progress-restart", "Restarting Grace…");
-    assert!(!has(&tree, Role::Button, "Cancel") && !has(&tree, Role::Button, "Close"));
+    assert!(!has(&tree, Role::Button, "Cancel") && !closes(&tree));
 }
 
 #[test]
@@ -761,8 +761,14 @@ fn the_progress_dialog_shows_a_failure_with_the_release_page_and_closes_on_escap
     let (app, tree) = progress("progress-failed", message);
     assert!(named(&tree, "Updating to 1.0.0-rc.99"));
     assert!(has(&tree, Role::Button, "release page"));
-    assert!(has(&tree, Role::Button, "Close"));
+    assert!(closes(&tree));
     app.key(Key::Escape).unwrap();
-    app.wait_for("the dialog gone", WAIT, |t| !has(t, Role::Button, "Close"))
-        .unwrap();
+    app.wait_for("the dialog gone", WAIT, |t| !closes(t)).unwrap();
+}
+
+/// The dialog's own Close button: Windows' title bar has a "Close" button too, which closes the window.
+fn closes(tree: &Node) -> bool {
+    tree.all()
+        .iter()
+        .any(|n| n.role == Role::Button && n.name == "Close" && n.description != "Closes the window")
 }
