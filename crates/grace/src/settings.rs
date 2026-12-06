@@ -1,5 +1,6 @@
 //! `Settings.tsx`, its P2 part: the page that covers the view until Back or Escape, a header on the ground and a sheet
-//! with the list of sections and the open one (spec R21), Updates (`updates`, app updates R6) and Appearance with the theme (premium UI spec R8). The page opens on Updates, which the status bar's marker and version open too.
+//! with the list of sections and the open one (spec R21): Updates (`updates`, app updates R6) and Appearance with the
+//! theme (premium UI spec R8). The page opens on Updates, which the status bar's marker and version open too.
 use gpui::accesskit::Role;
 use gpui::{
     App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,

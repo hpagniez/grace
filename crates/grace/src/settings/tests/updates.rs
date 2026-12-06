@@ -638,6 +638,12 @@ mod at_the_least_width {
             }
             assert!(row.right() <= page.right(), "{v}");
         }
+        let marker = at(&mut cx, "settings-marker");
+        let update = at(&mut cx, "settings-update");
+        assert!(
+            marker.right() <= update.left() || marker.bottom() <= update.top(),
+            "{marker:?} {update:?}"
+        );
         // the running version's three tags are all drawn and inside it
         for tag in ["prerelease", "installed", "saved"] {
             let t = at(&mut cx, &format!("tag-{tag}-1.0.0-rc.5"));

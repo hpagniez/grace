@@ -185,6 +185,7 @@ impl SettingsPage {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_2()
                             .child(
@@ -413,6 +414,8 @@ impl SettingsPage {
             let order = running.map_or(std::cmp::Ordering::Equal, |run| v.cmp(&run));
             let saved: Option<Backup> = u.backups.iter().find(|b| b.version == v.to_string()).cloned();
             let tags = div()
+                .id(SharedString::from(format!("version-tags-{v}")))
+                .role(Role::Cell)
                 .flex()
                 .flex_wrap()
                 .gap_1()
@@ -456,6 +459,7 @@ impl SettingsPage {
                     .entry(v)
                     .or_insert_with(|| cx.focus_handle().tab_stop(true))
                     .clone();
+                // unlike the Update button, a row button keeps its own focus handle so the dialog can return focus to it
                 let shown = focus.contains_focused(window, cx) && window.last_input_was_keyboard();
                 div().debug_selector(move || format!("version-action-{v}")).child(
                     tooltip(format!("tip-version-{v}"), blocked.map(SharedString::from))
