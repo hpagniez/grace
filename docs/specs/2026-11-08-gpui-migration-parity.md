@@ -295,16 +295,16 @@ The vendor pipeline is tooling and stays in Node ([guide](2026-11-08-gpui-migrat
 
 | ID | Scenario | Proof in GPUI Grace | Ported |
 |---|---|---|---|
-| AU-01 | The version is always visible | | ☐ |
-| AU-02 | Out of date on the pre-release channel | | ☐ |
-| AU-03 | Nothing newer on the stable channel | | ☐ |
+| AU-01 | The version is always visible | `grace-e2e/tests/updates.rs::the_status_bar_shows_the_version_on_every_view`; `status_bar::tests::updates` | ☑ |
+| AU-02 | Out of date on the pre-release channel | `grace-e2e/tests/updates.rs::out_of_date_on_the_pre_release_channel_shows_the_marker`; `status_bar::tests::updates` | ☑ |
+| AU-03 | Nothing newer on the stable channel | `status_bar::tests::updates` (no marker without a newer version); `grace-e2e/tests/updates.rs::the_status_bar_shows_the_version_on_every_view` (none on the project) | ☑ |
 | AU-04 | Default channel follows the running version | | ☐ |
-| AU-05 | Startup modal | | ☐ |
-| AU-06 | Skipping a version | | ☐ |
-| AU-07 | A newer version after a skip | | ☐ |
-| AU-08 | Closing the modal without a choice | | ☐ |
+| AU-05 | Startup modal | `update_modal::tests`; `grace-e2e/tests/updates.rs::skipping_a_version_keeps_the_marker_but_not_the_modal` (text, focus) | ☑ |
+| AU-06 | Skipping a version | `update_modal::tests::skip_this_version_saves_it_and_closes`; `grace-e2e/tests/updates.rs::skipping_a_version_keeps_the_marker_but_not_the_modal` | ☑ |
+| AU-07 | A newer version after a skip | `grace-e2e/tests/updates.rs::a_newer_version_after_a_skip_shows_the_modal_again` | ☑ |
+| AU-08 | Closing the modal without a choice | `update_modal::tests::escape_closes_it_and_saves_nothing`; `grace-e2e/tests/updates.rs::closing_the_modal_without_a_choice_asks_again` | ☑ |
 | AU-09 | Auto-update skips the modal | | ☐ |
-| AU-10 | No network when the startup check is off | | ☐ |
+| AU-10 | No network when the startup check is off | `grace-e2e/tests/updates.rs::no_network_when_the_startup_check_is_off` (Windows) | ☑ |
 | AU-11 | A failed check is quiet | | ☐ |
 | AU-12 | Invalid releases are ignored | | ☐ |
 | AU-13 | Version list | | ☐ |
@@ -316,8 +316,8 @@ The vendor pipeline is tooling and stays in Node ([guide](2026-11-08-gpui-migrat
 | AU-19 | An unwritable install folder | | ☐ |
 | AU-20 | Update in one click | | ☐ |
 | AU-21 | Rollback restores the older version's data | | ☐ |
-| AU-22 | A failed swap keeps the old version | | ☐ |
-| AU-23 | A version that does not start is switched back | | ☐ |
+| AU-22 | A failed swap keeps the old version | slice 5's `switch.rs`, slice 3's `startup::tests`; `grace-e2e/tests/updates.rs::the_last_switchs_result_shows_as_a_notice_once_the_window_is_ready` (went back, says so) | ☑ |
+| AU-23 | A version that does not start is switched back | slice 5's `switch.rs`, slice 3's `startup::tests`; `grace-e2e/tests/updates.rs::the_last_switchs_result_shows_as_a_notice_once_the_window_is_ready` (failed version saved) | ☑ |
 | AU-24 | Updating after a rollback offers the newer data | | ☐ |
 | AU-25 | A folder shared with other files is not updated | | ☐ |
 | AU-26 | Only three backups are kept | `grace-core/tests/switch.rs`, "keeps the copies of the 3 most recently backed-up versions (R9.5, AU-26)": the real `switch.ps1` on temp folders, on Windows ([P5 slice 5](../plans/2026-12-04-gpui-p5-updates-release.md)) | ☑ |
@@ -1271,22 +1271,22 @@ Phase P5 · 16 tests
 
 | ID | Test | Ported as | Ported |
 |---|---|---|---|
-| E-updates-01 | the status bar shows the version on every view (R3.1) | | ☐ |
-| E-updates-02 | out of date on the pre-release channel shows the marker (R3.2) | | ☐ |
-| E-updates-03 | the startup check reads an http feed once, through main (R2.1) | | ☐ |
-| E-updates-04 | the last switch's result shows as a notice once the window is ready (R10.7) | | ☐ |
-| E-updates-05 | the last switch's result outlasts the last project's reopening (R10.7) | | ☐ |
+| E-updates-01 | the status bar shows the version on every view (R3.1) | `grace-e2e/tests/updates.rs::the_status_bar_shows_the_version_on_every_view` | ☑ |
+| E-updates-02 | out of date on the pre-release channel shows the marker (R3.2) | `grace-e2e/tests/updates.rs::out_of_date_on_the_pre_release_channel_shows_the_marker` | ☑ |
+| E-updates-03 | the startup check reads an http feed once, through main (R2.1) | `grace-e2e/tests/updates.rs::the_startup_check_reads_an_http_feed_once` (Windows) | ☑ |
+| E-updates-04 | the last switch's result shows as a notice once the window is ready (R10.7) | `grace-e2e/tests/updates.rs::the_last_switchs_result_shows_as_a_notice_once_the_window_is_ready` | ☑ |
+| E-updates-05 | the last switch's result outlasts the last project's reopening (R10.7) | `grace-e2e/tests/updates.rs::the_last_switchs_result_outlasts_the_last_projects_reopening` | ☑ |
 | E-updates-06 | main refuses update requests with invalid arguments | | ☐ |
-| E-updates-07 | skipping a version keeps the marker but not the modal (R4.3) | | ☐ |
-| E-updates-08 | a newer version after a skip shows the modal again | | ☐ |
-| E-updates-09 | closing the modal without a choice asks again (R4.5) | | ☐ |
-| E-updates-10 | a failed check is quiet (R2.5) | | ☐ |
+| E-updates-07 | skipping a version keeps the marker but not the modal (R4.3) | `grace-e2e/tests/updates.rs::skipping_a_version_keeps_the_marker_but_not_the_modal` | ☑ |
+| E-updates-08 | a newer version after a skip shows the modal again | `grace-e2e/tests/updates.rs::a_newer_version_after_a_skip_shows_the_modal_again` | ☑ |
+| E-updates-09 | closing the modal without a choice asks again (R4.5) | `grace-e2e/tests/updates.rs::closing_the_modal_without_a_choice_asks_again` | ☑ |
+| E-updates-10 | a failed check is quiet (R2.5) | `grace-e2e/tests/updates.rs::a_failed_check_is_quiet` | ☑ |
 | E-updates-11 | default channel follows the running version (R1.3) | | ☐ |
 | E-updates-12 | version list and dev-build install button (R6.3, R6.4) | | ☐ |
 | E-updates-13 | a channel change follows from the last check without a new request (R6.2) | | ☐ |
 | E-updates-14 | Back returns to the open project unchanged (R6.1) | | ☐ |
 | E-updates-15 | a failed check shows its reason in the settings (R2.5) | | ☐ |
-| E-updates-16 | no network when the startup check is off (R2.3) | | ☐ |
+| E-updates-16 | no network when the startup check is off (R2.3) | `grace-e2e/tests/updates.rs::no_network_when_the_startup_check_is_off` (Windows) | ☑ |
 
 ### e2e/virtual.spec.ts
 
@@ -1412,7 +1412,7 @@ Every Vitest file under `src/` at the go decision, with its number of tests. Log
 | `src/renderer/Progress.test.tsx` | 18 | `grace::progress::tests` (all 18; the Chromium hold test is replaced by the spring, the palette test by `theme::tests::colours_come_only_from_the_theme`) | ☑ |
 | `src/renderer/PropertiesDialog.test.tsx` | 54 | `grace-core::properties_draft::tests` (20) and `grace::properties::tests` (18), headless; the fade-out group goes (P2 plan, Redesigns); the look tests (spec R19) wait for P2 PR 6's check by eye | ☐ |
 | `src/renderer/Settings.test.tsx` | 43 | `grace::settings::tests` and `grace-e2e/tests/appearance.rs`, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) (6 ported, the radios' accent by eye in PR 6d; 36 wait for P5's Updates section) | ☑ |
-| `src/renderer/StatusBar.test.tsx` | 18 | `grace::status_bar::tests`, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) (6 ported; 12 wait for P5's update marker and version) | ☑ |
+| `src/renderer/StatusBar.test.tsx` | 18 | `grace::status_bar::tests`, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) (6 ported; the 12 of the update marker and version in `grace::status_bar::tests::updates`) | ☑ |
 | `src/renderer/StatusMark.test.tsx` | 8 | `grace::elements::tests` (the statuses, shapes, colours, turning and sizes); [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) | ☑ |
 | `src/renderer/SwitchDialog.test.tsx` | 12 | view `SwitchDialog` (`grace::ui`), headless | ☐ |
 | `src/renderer/Threads.test.tsx` | 6 | view `Threads` (`grace::ui`), headless; ported in `grace::threads_box::tests` (14) | ☑ |
@@ -1420,7 +1420,7 @@ Every Vitest file under `src/` at the go decision, with its number of tests. Log
 | `src/renderer/Tooltip.test.tsx` | 46 | `grace::tooltip::tests` (23 tests) and the toolbar's and tags' tests, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests); 12 are `n/a` (the DOM's `popover`, CSS classes, Solid, describedby ids) | ☑ |
 | `src/renderer/Tree.test.tsx` | 86 | `grace::tree::tests`, `grace_core::rows::tests` and `grace-e2e/tests/tree.rs`, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) (92 runs with the `it.each` cases: 80 ported, test 28 in [P3 slice 8](../plans/2026-11-12-gpui-p3-panels.md), `grace::tree::tests::a_flaky_test_has_its_mark_counted_above_and_explained_on_its_left`; the look of the selected row by eye in PR 6d, 3 `n/a` that count Solid memo calls; test 25 in [P4 slice 4](../plans/2026-11-25-gpui-p4-setup-watch-debugger.md), `grace::window::tests::offers_build_in_a_notice_that_asks_for_it_off_while_busy`; test 22 in P4 slice 5, `grace::tree::tests::offers_the_folders_below_an_empty_project`; test 84 in P4 slice 8, `grace::tree::tests::marks_the_feature_and_the_scenario_holding_a_breakpoint`; tests 41, 65, 73, 83 and 85 in P4 slice 10, `grace::tree::tests::step_debugger` and `grace-e2e/tests/debug.rs`) | ☑ |
 | `src/renderer/Trends.test.tsx` | 15 | `grace::trends::tests` (headless, on the fake runner), test for test in [P3 plan, slice 7](../plans/2026-11-12-gpui-p3-panels.md#trendstesttsx-15-tests-in-gracetrendstests); 9 added | ☑ |
-| `src/renderer/UpdateModal.test.tsx` | 13 | view `UpdateModal` (`grace::ui`), headless | ☐ |
+| `src/renderer/UpdateModal.test.tsx` | 13 | `grace::update_modal::tests`, headless, test for test | ☑ |
 | `src/renderer/UpdateProgress.test.tsx` | 13 | view `UpdateProgress` (`grace::ui`), headless | ☐ |
 | `src/renderer/Variables.test.tsx` | 4 | `grace::variables::tests`, test for test in [P4 slice 10](../plans/2026-11-25-gpui-p4-setup-watch-debugger.md), and `grace_core::variables::tests` | ☑ |
 | `src/renderer/VirtualList.test.tsx` | 28 | `grace::tree::tests` and `grace-e2e/tests/tree.rs` (the tree is the list), test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests); 3 `n/a` (a Solid prop and memo, DOM node identity); 1 (test 9, the table's arrow keys) is `grace::examples::tests::the_arrow_keys_move_without_opening_and_enter_opens`; test 23 is the HTTP tab's | ☑ |
