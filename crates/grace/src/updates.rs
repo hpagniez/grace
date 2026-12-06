@@ -120,9 +120,14 @@ impl Deps for AppDeps {
     fn leftovers(&self) {
         self.leftovers.wait();
     }
-    // the window's close path, on the UI thread (`window::watch_quit`); never waits for it, as the updater holds its locks
+    // Asks the window to close by its own path (`window::watch_quit`, on the UI thread) and never returns, as the
+    // process exit it replaces never did: the install's job (`handing_over`) must stay until Grace is gone, so a cancel
+    // or a second install cannot slip in while the window closes. The send never blocks, and the thread holds no lock.
     fn quit(&self) {
-        let _ = self.quits.try_send(()); // unbounded: never blocks
+        let _ = self.quits.try_send(());
+        loop {
+            std::thread::park();
+        }
     }
     fn open_url(&self, url: &str) {
         let _ = self.links.try_send(url.to_owned());

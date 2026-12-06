@@ -231,3 +231,50 @@ fn keeps_its_words_after_the_state_clears(cx: &mut TestAppContext) {
     set(&h, &mut cx, None);
     assert_eq!(v.read_with(&cx, |v, _| v.shown().cloned()), Some(download(92_000_000)));
 }
+
+/// "shows a failure as an error notice": drawn, and the bar gone; its alert role is `grace::ui`'s and the e2e test's
+#[gpui::test]
+fn shows_a_failure_as_an_error_notice(cx: &mut TestAppContext) {
+    let (_h, mut cx) = window(cx, Some(failed("Nope")));
+    assert!(cx.debug_bounds("update-error").is_some());
+    assert!(cx.debug_bounds("update-bar").is_none());
+}
+
+/// Escape follows the state: a step ignores it, and once the step failed it closes the message, which a change of
+/// the state before the updater's answer does not bring back
+#[gpui::test]
+fn escape_follows_the_state_and_a_closed_failure_stays_closed(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, Some(download(1)));
+    cx.simulate_keystrokes("escape");
+    assert!(up(&mut cx));
+    set(&h, &mut cx, Some(failed("Nope")));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!up(&mut cx));
+    assert_eq!(h.backend.calls(), ["cancel_update"]);
+    // the fake updater has not answered yet: another change of the state leaves it closed
+    h.update(&mut cx, |s| s.loaded = true);
+    cx.run_until_parked();
+    assert!(!up(&mut cx));
+}
+
+/// ADR 0030: the download asks for no frame of its own, and nothing is asked once the dialog is closed
+#[gpui::test]
+fn asks_for_no_frame_during_a_download_and_after_it_closes(cx: &mut TestAppContext) {
+    let (h, mut cx) = window(cx, Some(download(1)));
+    let asked = |cx: &mut VisualTestContext| {
+        for _ in 0..8 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(250));
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| crate::spin::asked(cx))
+    };
+    cx.update(|_, cx| crate::spin::forget_asked(cx));
+    assert_eq!(asked(&mut cx), 0, "the bar moves on the updater's events");
+    set(&h, &mut cx, Some(step(UpdateStep::Unpack, 0, false)));
+    cx.update(|_, cx| crate::spin::forget_asked(cx));
+    assert!(asked(&mut cx) > 0, "the stripe moves in the marks' steps");
+    set(&h, &mut cx, None);
+    cx.update(|_, cx| crate::spin::forget_asked(cx));
+    assert_eq!(asked(&mut cx), 0, "nothing once the dialog is closed");
+}

@@ -704,3 +704,65 @@ fn the_install_dialog_asks_which_data_to_use() {
     app.wait_for("the dialog gone", WAIT, |t| !has(t, Role::Button, "Cancel"))
         .unwrap();
 }
+
+/// The install's progress dialog, which the e2e build opens on `GRACE_E2E_VIEW`: an e2e build is not packaged and
+/// installs nothing (R13.1). R8: the title, the bar with its value and name, the step's words, Cancel; none at the
+/// hand-over; a failure's message with the release page and Close.
+fn progress(view: &str, label: &str) -> (App, Node) {
+    let app = App::launch_with(&[("GRACE_E2E_VIEW", view)]).unwrap();
+    let tree = app
+        .wait_for("the dialog", WAIT, |t| named(t, label))
+        .unwrap_or_else(|e| panic!("{e}"));
+    (app, tree)
+}
+
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn the_progress_dialog_shows_the_download_and_ignores_escape() {
+    let (app, tree) = progress("progress-download", "Downloading… 92 of 219 MB");
+    assert!(named(&tree, "Updating to 1.0.0-rc.99"), "{}", tree.dump());
+    let bar = tree
+        .all()
+        .into_iter()
+        .find(|n| n.role == Role::ProgressBar && n.name == "Updating to 1.0.0-rc.99")
+        .unwrap_or_else(|| panic!("the bar: {}", tree.dump()));
+    assert_eq!(bar.value, Some(42.));
+    assert!(has(&tree, Role::Button, "Cancel"));
+    if cfg!(windows) {
+        // proved headless by `update_progress::tests` (#301)
+        app.wait_for("Cancel focused", WAIT, |t| {
+            t.find(&Role::Button, "Cancel").is_some_and(|b| b.states.focused)
+        })
+        .unwrap();
+    }
+    app.key(Key::Escape).unwrap();
+    let still = app.tree().unwrap();
+    assert!(
+        has(&still, Role::Button, "Cancel"),
+        "Escape does nothing while a step runs"
+    );
+}
+
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn the_progress_dialog_waits_without_a_value_and_has_no_cancel_at_the_hand_over() {
+    let (_app, tree) = progress("progress-unpack", "Unpacking…");
+    let bar = tree.all().into_iter().find(|n| n.role == Role::ProgressBar).unwrap();
+    assert_eq!(bar.value, None);
+    assert!(has(&tree, Role::Button, "Cancel"));
+    let (_app, tree) = progress("progress-restart", "Restarting Grace…");
+    assert!(!has(&tree, Role::Button, "Cancel") && !has(&tree, Role::Button, "Close"));
+}
+
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn the_progress_dialog_shows_a_failure_with_the_release_page_and_closes_on_escape() {
+    let message = "The download was damaged. Try again, or use the release page.";
+    let (app, tree) = progress("progress-failed", message);
+    assert!(named(&tree, "Updating to 1.0.0-rc.99"));
+    assert!(has(&tree, Role::Button, "release page"));
+    assert!(has(&tree, Role::Button, "Close"));
+    app.key(Key::Escape).unwrap();
+    app.wait_for("the dialog gone", WAIT, |t| !has(t, Role::Button, "Close"))
+        .unwrap();
+}

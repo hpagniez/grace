@@ -142,7 +142,12 @@ pub fn open(grace: &Entity<Grace>, window: &mut Window, cx: &mut App) -> (Rc<Cel
             // Escape closes a failure's message: the updater clears it
             .on_close(move |_, _, cx| {
                 if flag.replace(false) {
-                    grace.update(cx, |g, cx| g.cancel_update(cx));
+                    grace.update(cx, |g, cx| {
+                        // gone at once: a change of the state before the updater's answer must not open it again
+                        g.state_mut().update_progress = None;
+                        g.cancel_update(cx);
+                        cx.notify();
+                    });
                 }
             })
             .child(shown.clone())
@@ -266,17 +271,27 @@ impl Render for UpdateProgressView {
                             .mt_3()
                             .flex()
                             .gap_x_1()
-                            .child("See the")
-                            .child(div().debug_selector(|| "update-release-page".into()).child(
-                                link("update-release-page", "release page", "release page").on_click(
-                                    move |_, _, cx| {
-                                        if let Ok(version) = version {
-                                            grace.update(cx, |g, cx| g.whats_new(version, cx));
-                                        }
-                                    },
-                                ),
-                            ))
-                            .child("."),
+                            .child(
+                                div()
+                                    .id("update-see")
+                                    .role(Role::Label)
+                                    .aria_value(SharedString::from("See the"))
+                                    .child("See the"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .child(div().debug_selector(|| "update-release-page".into()).child(
+                                        link("update-release-page", "release page", "release page").on_click(
+                                            move |_, _, cx| {
+                                                if let Ok(version) = version {
+                                                    grace.update(cx, |g, cx| g.whats_new(version, cx));
+                                                }
+                                            },
+                                        ),
+                                    ))
+                                    .child("."),
+                            ),
                     )
                     .into_any_element()
             }
