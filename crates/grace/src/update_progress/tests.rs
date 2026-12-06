@@ -262,6 +262,8 @@ fn escape_follows_the_state_and_a_closed_failure_stays_closed(cx: &mut TestAppCo
 #[gpui::test]
 fn asks_for_no_frame_during_a_download_and_after_it_closes(cx: &mut TestAppContext) {
     let (h, mut cx) = window(cx, Some(download(1)));
+    // the window follows the machine's own setting when it opens: this test needs the stripe to move
+    cx.update(|_, cx| crate::a11y::set_reduce_motion(false, cx));
     let asked = |cx: &mut VisualTestContext| {
         for _ in 0..8 {
             cx.executor().advance_clock(std::time::Duration::from_millis(250));
@@ -277,4 +279,36 @@ fn asks_for_no_frame_during_a_download_and_after_it_closes(cx: &mut TestAppConte
     set(&h, &mut cx, None);
     cx.update(|_, cx| crate::spin::forget_asked(cx));
     assert_eq!(asked(&mut cx), 0, "nothing once the dialog is closed");
+}
+
+/// With the system's reduced motion the stripe stands still at the start of the bar and asks for no frame
+#[gpui::test]
+fn the_stripe_stands_still_with_reduced_motion(cx: &mut TestAppContext) {
+    let (_h, mut cx) = window(cx, Some(step(UpdateStep::Unpack, 0, false)));
+    cx.update(|_, cx| {
+        crate::a11y::set_reduce_motion(true, cx);
+        crate::spin::forget_asked(cx);
+    });
+    cx.run_until_parked(); // the dialog draws again with the setting
+    h_redraw(&mut cx);
+    for _ in 0..8 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(250));
+        cx.run_until_parked();
+    }
+    assert_eq!(cx.update(|_, cx| crate::spin::asked(cx)), 0, "no frame asked for");
+    let (bar, stripe) = (
+        cx.debug_bounds("update-bar").unwrap(),
+        cx.debug_bounds("update-stripe").unwrap(),
+    );
+    assert_eq!(stripe.origin.x, bar.origin.x, "at the start of the bar");
+    assert!(
+        (stripe.size.width / bar.size.width - 0.3).abs() < 0.01,
+        "30 % wide, as the CSS stripe"
+    );
+}
+
+/// A change of the setting redraws the dialog: a notify of the app's state, as a window's activation brings
+fn h_redraw(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
 }
