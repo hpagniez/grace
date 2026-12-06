@@ -6,6 +6,7 @@
     ".vite/**",
     ".superpowers/**",
     "vendor/**",
-    "test/fixtures/projects/**"
+    "test/fixtures/projects/**",
+    "test/fixtures/updates/v1.0.0-rc.9/**"
   ]
 }
