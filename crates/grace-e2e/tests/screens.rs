@@ -512,6 +512,8 @@ fn screens_settings() {
     for (dark, name) in [(false, "settings-appearance"), (true, "settings-appearance-dark")] {
         let app = open(&dir, dark);
         app.press_named(Role::Button, "Settings").unwrap();
+        // the page opens on Updates (R6.1): the list has Appearance in the build before too
+        app.press_named(Role::Button, "Appearance").unwrap();
         app.wait_for("the page", WAIT, |t| t.find(&Role::Group, "Theme").is_some())
             .unwrap();
         shot(&app, name);

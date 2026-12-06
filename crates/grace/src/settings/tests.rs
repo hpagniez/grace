@@ -1,5 +1,5 @@
 //! `Settings.test.tsx`'s Appearance and page tests, headless on the fake runner, with a data folder of their own for
-//! the saved theme. Its Updates tests come with phase P5; what a screen reader reads, Escape and a restart are
+//! the saved theme. Its Updates tests are `tests/updates.rs`; what a screen reader reads, Escape and a restart are
 //! `grace-e2e/tests/appearance.rs`'s.
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;

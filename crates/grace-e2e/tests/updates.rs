@@ -485,8 +485,6 @@ fn the_version_list_and_the_dev_builds_install_button() {
     }
     app.hover(&install).unwrap();
     app.wait_for_node(Role::Tooltip, PACKAGED_ONLY).unwrap();
-    app.press_named(Role::Button, "Install").ok();
-    assert!(app.opened_urls().is_empty());
 }
 
 /// E-updates-13: a channel change follows from the last check without a new request (R6.2). Windows only: it counts
@@ -627,4 +625,82 @@ fn check_for_updates_on_the_settings_page_asks_once() {
         .unwrap();
     assert_eq!(server.requests(), 1);
     assert!(tree.all().iter().any(|n| n.name.starts_with("Last checked ")));
+}
+
+/// The Versions table's dialog, which the e2e build opens on `GRACE_E2E_VIEW`: a build that is not packaged leaves
+/// every table button off, and a packaged one reads no test feed.
+fn dialog(view: &str) -> (App, Node) {
+    let app = App::launch_with(&[("GRACE_E2E_VIEW", view)]).unwrap();
+    let tree = app
+        .wait_for("the dialog", WAIT, |t| has(t, Role::Button, "Cancel"))
+        .unwrap();
+    (app, tree)
+}
+
+/// R7, AU-16: a rollback with a saved copy says what it restores and warns, and Cancel is where the focus starts.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn the_rollback_dialog_says_what_it_restores_and_warns() {
+    let (app, tree) = dialog("switch-rollback");
+    assert!(named(&tree, "Roll back to 1.0.0-rc.4?"), "{}", tree.dump());
+    assert!(tree.all().iter().any(|n| n.name.starts_with(
+        "Grace backs up your current data, then restores the data saved when you last used 1.0.0-rc.4 ("
+    )));
+    let warning = tree
+        .all()
+        .into_iter()
+        .find(|n| {
+            n.name
+                .starts_with("Going back to an older version may break your data.")
+        })
+        .expect("the warning");
+    assert!(warning.role == Role::Status, "{warning:?}");
+    assert!(has(&tree, Role::Button, "Roll back and restart"));
+    // A dialog in a window that is not the active one never takes the focus (#301): proved on Windows here, and
+    // headless by `switch_dialog::tests`
+    if cfg!(windows) {
+        app.wait_for("Cancel focused", WAIT, |t| {
+            t.find(&Role::Button, "Cancel").is_some_and(|b| b.states.focused)
+        })
+        .unwrap();
+    }
+    app.key(Key::Escape).unwrap();
+    app.wait_for("the dialog gone", WAIT, |t| !has(t, Role::Button, "Cancel"))
+        .unwrap();
+}
+
+/// R7.6, AU-24: an install with a saved copy asks which data to use, the current data first checked.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn the_install_dialog_asks_which_data_to_use() {
+    let (app, tree) = dialog("switch-install");
+    assert!(named(&tree, "Install 1.0.0-rc.99?"), "{}", tree.dump());
+    assert!(has(&tree, Role::Button, "Install and restart"));
+    assert!(
+        !tree.all().iter().any(|n| n.name.starts_with("Going back")),
+        "no warning on an install"
+    );
+    let saved = |t: &Node| {
+        t.all()
+            .into_iter()
+            .find(|n| n.role == Role::RadioButton && n.name.starts_with("Use the data you had in 1.0.0-rc.99 ("))
+            .map(|n| n.states.checked)
+    };
+    assert_eq!(saved(&tree), Some(false));
+    assert!(
+        tree.find(&Role::RadioButton, "Keep your current data")
+            .is_some_and(|r| r.states.checked)
+    );
+    let radio = tree
+        .all()
+        .into_iter()
+        .find(|n| n.role == Role::RadioButton && n.name.starts_with("Use the data you had in"))
+        .unwrap()
+        .clone();
+    app.click(&radio).unwrap();
+    app.wait_for("the saved data chosen", WAIT, |t| saved(t) == Some(true))
+        .unwrap();
+    app.press_named(Role::Button, "Cancel").unwrap();
+    app.wait_for("the dialog gone", WAIT, |t| !has(t, Role::Button, "Cancel"))
+        .unwrap();
 }

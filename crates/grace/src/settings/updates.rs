@@ -111,12 +111,11 @@ fn patch() -> SettingsPatch {
 
 impl SettingsPage {
     pub(super) fn updates(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.grace.read(cx).state.clone();
-        let blocked = state.update_blocked();
-        let body = state
-            .updates
-            .as_ref()
-            .map(|u| self.updates_body(u, blocked, window, cx));
+        let (blocked, view) = {
+            let state = &self.grace.read(cx).state;
+            (state.update_blocked(), state.updates.clone())
+        };
+        let body = view.as_ref().map(|u| self.updates_body(u, blocked, window, cx));
         div()
             .id("settings-updates")
             .debug_selector(|| "settings-updates".into())
@@ -496,7 +495,8 @@ impl SettingsPage {
                 .flex()
                 .items_center()
                 .gap_4()
-                .h(px(32.))
+                .min_h(px(32.))
+                .py_1()
                 .border_t_1()
                 .border_color(Theme::color(t.line))
                 .child(

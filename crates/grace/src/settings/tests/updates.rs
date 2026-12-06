@@ -609,3 +609,39 @@ mod appearance {
         assert!(drawn(&mut cx, "settings-updates") && !drawn(&mut cx, "settings-appearance"));
     }
 }
+
+mod at_the_least_width {
+    use super::*;
+
+    /// At 760 px nothing is cut or overlaps: the row with all three tags wraps its tags and grows, and every control
+    /// stays inside its row.
+    #[gpui::test]
+    fn a_row_with_every_tag_grows_and_overlaps_nothing(cx: &mut TestAppContext) {
+        let mut view = rc5();
+        view.backups = vec![copy_of("1.0.0-rc.5"), copy_of("1.0.0-rc.4")];
+        let (_h, mut cx) = page(cx, Some(view.clone()), |_| {});
+        cx.simulate_resize(gpui::size(gpui::px(760.), gpui::px(700.)));
+        cx.run_until_parked();
+        let order = rows(&mut cx, &view);
+        assert_eq!(order, ["1.0.0-rc.6", "1.0.0-rc.5", "1.0.0-rc.4"]);
+        let bounds: Vec<_> = order.iter().map(|v| at(&mut cx, &format!("version-row-{v}"))).collect();
+        assert!(bounds.windows(2).all(|w| w[0].bottom() <= w[1].top()), "{bounds:?}");
+        let page = at(&mut cx, "settings-sheet");
+        for (v, row) in order.iter().zip(&bounds) {
+            for id in [format!("version-action-{v}"), format!("version-date-{v}")] {
+                if let Some(b) = cx.debug_bounds(Box::leak(id.clone().into_boxed_str())) {
+                    assert!(
+                        row.contains(&b.center()) && b.right() <= page.right(),
+                        "{id}: {b:?} in {row:?}"
+                    );
+                }
+            }
+            assert!(row.right() <= page.right(), "{v}");
+        }
+        // the running version's three tags are all drawn and inside it
+        for tag in ["prerelease", "installed", "saved"] {
+            let t = at(&mut cx, &format!("tag-{tag}-1.0.0-rc.5"));
+            assert!(bounds[1].contains(&t.center()), "{tag}");
+        }
+    }
+}
