@@ -26,8 +26,16 @@ struct Page {
     backs: Rc<Cell<u32>>,
 }
 
-/// The page on a project, with `saved` as the theme `settings.json` held at start.
+/// As [`opened`], with the page on Appearance, where the theme tests work.
 fn setup(cx: &mut TestAppContext, dir: PathBuf, saved: Appearance) -> Page {
+    let mut p = opened(cx, dir, saved);
+    p.page.update(&mut p.cx, |page, cx| page.open(Section::Appearance, cx));
+    p.cx.run_until_parked();
+    p
+}
+
+/// The page on a project, with `saved` as the theme `settings.json` held at start, on the section it opens on.
+fn opened(cx: &mut TestAppContext, dir: PathBuf, saved: Appearance) -> Page {
     cx.update(|cx| cx.set_global(SavedAppearance(saved)));
     let slot: Rc<RefCell<Option<Entity<SettingsPage>>>> = Rc::default();
     let backs = Rc::new(Cell::new(0));
@@ -61,20 +69,21 @@ mod the_page {
     use super::*;
 
     #[gpui::test]
-    fn opens_on_appearance_with_its_entry_selected(cx: &mut TestAppContext) {
-        let mut p = setup(cx, data_dir("opens"), Appearance::System);
-        assert_eq!(Section::ALL, [Section::Appearance], "Updates joins in P5");
-        assert_eq!(p.cx.update(|_, cx| p.page.read(cx).section), Section::Appearance);
+    fn opens_on_updates_with_its_entry_selected(cx: &mut TestAppContext) {
+        let mut p = opened(cx, data_dir("opens"), Appearance::System);
+        assert_eq!(Section::ALL, [Section::Updates, Section::Appearance]);
+        assert_eq!(p.cx.update(|_, cx| p.page.read(cx).section), Section::Updates);
         for id in [
             "settings-back",
+            "settings-section-updates",
             "settings-section-appearance",
-            "settings-appearance",
-            "theme-group",
+            "settings-updates",
         ] {
             at(&mut p.cx, id);
         }
+        assert!(p.cx.debug_bounds("settings-appearance").is_none());
         // the list left of the section
-        assert!(at(&mut p.cx, "settings-section-appearance").right() <= at(&mut p.cx, "settings-appearance").left());
+        assert!(at(&mut p.cx, "settings-section-updates").right() <= at(&mut p.cx, "settings-updates").left());
     }
 
     #[gpui::test]
@@ -182,3 +191,5 @@ mod appearance_r8 {
         assert_eq!(selected.as_deref(), Some("s:a.feature#1"));
     }
 }
+
+mod updates;

@@ -15,6 +15,7 @@ pub mod history_list;
 pub mod http_list;
 pub mod import_plan;
 pub mod karate;
+pub mod last_checked;
 pub mod mask;
 pub mod model;
 pub mod panel_height;
