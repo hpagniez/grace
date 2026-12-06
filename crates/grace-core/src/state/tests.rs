@@ -7,6 +7,7 @@ use crate::karate::tree::{build_tree, leaf_keys};
 use crate::model::env::PropertyListsView;
 use crate::model::events::{Paused, ScenarioUpdate};
 use crate::model::node::Layout;
+use crate::model::updates::{Release, UpdateProgress, UpdateSettings, UpdateView};
 use indexmap::IndexMap;
 use serde_json::json;
 use std::path::Path;
@@ -863,12 +864,16 @@ mod reduce {
     mod updates {
         use super::*;
 
-        fn release() -> Value {
-            json!({
-                "version": "1.0.0-rc.6", "prerelease": true, "publishedAt": "2026-10-29T10:00:00Z",
-                "url": "https://github.com/hpagniez/grace/releases/download/v1.0.0-rc.6/Grace-win32-x64-1.0.0-rc.6.zip",
-                "size": 218_557_130, "sha256": "a".repeat(64)
-            })
+        fn release() -> Release {
+            Release {
+                version: "1.0.0-rc.6".parse().unwrap(),
+                prerelease: true,
+                published_at: "2026-10-29T10:00:00Z".into(),
+                url: "https://github.com/hpagniez/grace/releases/download/v1.0.0-rc.6/Grace-win32-x64-1.0.0-rc.6.zip"
+                    .into(),
+                size: 218_557_130,
+                sha256: "a".repeat(64),
+            }
         }
 
         #[test]
@@ -880,8 +885,20 @@ mod reduce {
         #[test]
         fn each_event_sets_its_state_and_a_project_event_keeps_them() {
             let mut s = AppState::new();
-            let view = json!({"running": "1.0.0-rc.5", "packaged": false, "releases": [release()]});
-            let progress = json!({"version": "1.0.0-rc.6", "rollback": false, "error": "boom"});
+            let view = UpdateView {
+                running: "1.0.0-rc.5".into(),
+                packaged: false,
+                settings: UpdateSettings::default(),
+                releases: Some(vec![release()]),
+                checking: false,
+                error: None,
+                backups: Vec::new(),
+            };
+            let progress = UpdateProgress::Error {
+                version: "1.0.0-rc.6".into(),
+                rollback: false,
+                error: "boom".into(),
+            };
             apply(
                 &mut s,
                 [
@@ -1112,8 +1129,14 @@ mod create_app_store {
     #[test]
     fn dismiss_prompt_drops_the_startup_modals_release() {
         let mut s = AppState::new();
-        let release = json!({"version": "1.0.0-rc.6", "prerelease": true, "publishedAt": "", "url": "", "size": 1,
-            "sha256": "a".repeat(64)});
+        let release = Release {
+            version: "1.0.0-rc.6".parse().unwrap(),
+            prerelease: true,
+            published_at: String::new(),
+            url: String::new(),
+            size: 1,
+            sha256: "a".repeat(64),
+        };
         s.reduce(&AppEvent::UpdatePrompt {
             release: release.clone(),
         });

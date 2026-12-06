@@ -8,6 +8,8 @@ pub mod http;
 pub mod preflight;
 pub mod startup;
 pub mod switch;
+mod updater;
+pub use updater::{Abort, Config, Deps, SettingsPatch, Updater};
 
 #[cfg(all(test, windows))]
 mod test_server;

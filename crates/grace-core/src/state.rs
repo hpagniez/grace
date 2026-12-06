@@ -5,8 +5,6 @@
 //! Redesigns). The rules stay those of `reduce.ts`, test for test.
 use std::collections::{HashMap, VecDeque};
 
-use serde_json::Value;
-
 use crate::model::env::EnvView;
 use crate::model::events::{
     AppEvent, Breakpoint, BuildTool, DebugVar, Paused, Project, RecentEntry, RunOutcome, Step, Summary,
@@ -16,6 +14,7 @@ use crate::model::history::HistoryEntry;
 use crate::model::http::{HttpCall, HttpGroup};
 use crate::model::node::{NodeKind, Status, TestNode};
 use crate::model::tags::{FilterState, no_filter};
+use crate::model::updates::{Release, UpdateProgress, UpdateView};
 
 /// The console keeps this many lines; older ones are dropped.
 pub const CONSOLE_LIMIT: usize = 10_000;
@@ -148,9 +147,9 @@ pub struct AppState {
     /// The saved recent folders, newest first; `None` until the runner sends them.
     pub recent: Option<Vec<RecentEntry>>,
     /// The updater's view, release and progress (phase P5 types them).
-    pub updates: Option<Value>,
-    pub update_prompt: Option<Value>,
-    pub update_progress: Option<Value>,
+    pub updates: Option<UpdateView>,
+    pub update_prompt: Option<Release>,
+    pub update_progress: Option<UpdateProgress>,
 }
 
 /// The thread count the box shows; `generation` grows with each `threads` event.
@@ -471,7 +470,7 @@ impl AppState {
             AppEvent::Recent { entries } => self.recent = Some(entries.clone()),
             AppEvent::Updates { view } => self.updates = Some(view.clone()),
             AppEvent::UpdatePrompt { release } => {
-                self.update_prompt = (!release.is_null()).then(|| release.clone());
+                self.update_prompt = Some(release.clone());
             }
             AppEvent::UpdateProgress { progress } => self.update_progress = progress.clone(),
         }

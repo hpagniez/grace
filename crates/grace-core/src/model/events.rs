@@ -6,6 +6,7 @@ use super::history::HistoryEntry;
 use super::http::HttpCall;
 use super::node::{Layout, Status, TestNode};
 use super::tags::FilterState;
+use super::updates::{Release, UpdateProgress, UpdateView};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -276,20 +277,17 @@ pub enum AppEvent {
     Recent {
         entries: Vec<RecentEntry>,
     },
-    // `updates`, `updatePrompt` and `updateProgress` carry `UpdateView`, `Release` and `UpdateProgress` of
-    // `src/shared/updates.ts`, which `model::updates` ports in a parallel change: `serde_json::Value` until it lands,
-    // then these three fields take its types.
     /// What the runner holds about updates: settings, the last check and the saved copies of the data.
     Updates {
-        view: serde_json::Value,
+        view: UpdateView,
     },
     /// The startup modal's release (R4.1).
     UpdatePrompt {
-        release: serde_json::Value,
+        release: Release,
     },
     /// The install in progress or its failure; `None` when there is none to show (R8).
     UpdateProgress {
-        progress: Option<serde_json::Value>,
+        progress: Option<UpdateProgress>,
     },
 }
 

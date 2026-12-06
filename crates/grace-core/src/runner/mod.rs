@@ -360,7 +360,7 @@ struct Inner {
     waiting: Mutex<BTreeSet<PathBuf>>,
     /// This runner, for the watcher's callbacks and the threads they start; weak, as the watcher is its own.
     this: Weak<Inner>,
-    /// Signalled when the phase goes back to idle, for `dispose`.
+    /// Signalled when the phase goes back to idle, for `dispose` and `wait_idle`.
     idle: Condvar,
     ctl: Mutex<Control>,
     /// The debug run, while one goes on.
@@ -601,6 +601,18 @@ impl Runner {
     /// True while discovering or running: an update would kill it (R6.4).
     pub fn is_busy(&self) -> bool {
         lock(&self.0.state).busy()
+    }
+
+    /// Waits up to `limit` for the runner to be idle, woken by the change itself, never a poll (ADR 0030); whether it
+    /// is. Auto-update's wait.
+    pub fn wait_idle(&self, limit: Duration) -> bool {
+        let s = lock(&self.0.state);
+        let (s, _) = self
+            .0
+            .idle
+            .wait_timeout_while(s, limit, |s| s.busy())
+            .unwrap_or_else(PoisonError::into_inner);
+        !s.busy()
     }
 
     /// The last finished run's report, while it exists.
