@@ -18,6 +18,8 @@ const RULES: &[(&str, u8)] = &[
     ("docs/", 0),
     (".claude/", 0),
     (".github/", 0),
+    // the release zip's layout: its Windows test runs in the `rust` job's `cargo test --workspace`
+    ("crates/xtask/src/package_gpui.rs", GPUI),
     ("crates/xtask/", 0),
     ("LICENSE", 0),
     (".gitignore", 0),
@@ -221,6 +223,7 @@ mod tests {
                 "Cargo.lock",
                 ".cargo/config.toml",
                 "scripts/e2e-gpui.sh",
+                "crates/xtask/src/package_gpui.rs",
             ],
             GPUI,
         );

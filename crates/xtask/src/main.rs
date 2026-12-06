@@ -5,6 +5,7 @@
 mod audit;
 mod docs;
 mod listener;
+mod package_gpui;
 mod pr;
 mod rules;
 mod scope;
@@ -22,6 +23,8 @@ commands:
   docs         writes the README.md index of each docs folder from the docs' frontmatter; fails, and
                writes nothing, when a doc lacks a field
   listener     compiles listener/ into vendor/listener.jar with the JDK of JAVA_HOME, for the Linux tests
+  package-gpui builds GPUI Grace in release and lays it out as the release zip in out/gpui/ (npm run package:gpui;
+               Windows, after npm run vendor): [--no-build] [--no-zip]
   scope        the areas of git diff <base>...HEAD as name=true|false lines for $GITHUB_OUTPUT; every area
                without a base (cargo xtask scope [<base>])
   tidy         what was left behind: branches, worktrees, stashes, links, scratch folders, idle PRs; prints
@@ -34,6 +37,10 @@ fn main() -> ExitCode {
         Some("check-pr") => ExitCode::from(pr::run()),
         Some("docs") => ExitCode::from(docs::run()),
         Some("listener") => ExitCode::from(listener::run()),
+        Some("package-gpui") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            ExitCode::from(package_gpui::run_command(&args))
+        }
         Some("tidy") => ExitCode::from(tidy::run()),
         Some("scope") => ExitCode::from(scope::run(std::env::args().nth(2))),
         _ => {
