@@ -2,7 +2,7 @@
 // folder, and the probe on, so it prints `PROBE <name> <unix ms>` lines on stderr (crates/grace/src/probe.rs). The
 // counterpart of app.mjs `startApp`, from the GPUI prototype's measure/windows/gpui-app.mjs.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { killTree, removeDir } from "./app.mjs";
@@ -13,11 +13,14 @@ const START_LIMIT_MS = 60_000;
 const WATCH_LIMIT_MS = 180_000;
 
 /**
- * True for a GPUI build: Electron Grace keeps its app in `resources/app.asar` beside the exe, GPUI Grace has none.
+ * True for a GPUI build: Electron Grace keeps its app in `resources/app.asar` beside the exe, GPUI Grace has none, or
+ * the empty one its zip ships for Electron Grace's updater (ADR 0034).
  * @param {string} exe
  */
-export const isGpui = (exe) =>
-  !existsSync(path.join(path.dirname(path.resolve(exe)), "resources", "app.asar"));
+export const isGpui = (exe) => {
+  const asar = path.join(path.dirname(path.resolve(exe)), "resources", "app.asar");
+  return !existsSync(asar) || statSync(asar).size === 0;
+};
 
 /**
  * One probe line, or null for any other line on stderr.

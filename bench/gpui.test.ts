@@ -32,13 +32,16 @@ describe("isGpui", () => {
   let dir = "";
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("tells a GPUI build from an Electron one by its resources/app.asar", () => {
+  it("tells a GPUI build from an Electron one by its resources/app.asar, missing or empty in GPUI's", () => {
     dir = mkdtempSync(path.join(tmpdir(), "grace-gpui-test-"));
     const exe = path.join(dir, "Grace.exe");
     writeFileSync(exe, "");
     expect(isGpui(exe)).toBe(true);
     mkdirSync(path.join(dir, "resources"));
+    // the marker of ADR 0034, which `cargo xtask package-gpui` writes
     writeFileSync(path.join(dir, "resources", "app.asar"), "");
+    expect(isGpui(exe)).toBe(true);
+    writeFileSync(path.join(dir, "resources", "app.asar"), "asar");
     expect(isGpui(exe)).toBe(false);
   });
 });

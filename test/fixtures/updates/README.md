@@ -135,3 +135,15 @@ Invoke-Expression (Get-Statement "Write-Json (Join-Path `$backup 'backup.json')"
 Invoke-Expression (Get-Statement 'Write-Utf8 $switching')
 $PSVersionTable.PSVersion.ToString()
 ```
+
+## `v1.0.0-rc.9/`
+
+Electron Grace `1.0.0-rc.9`'s own updater: `fetchZip.ts`, `switch.ts` and `switch.ps1` of `src/main/updates/`, copied from the tag, never edited. `test/rc9-updates-to-gpui.test.ts` runs them under Vitest on the GPUI zip ([ADR 0034](../../../docs/decisions/0034-ship-an-empty-app-asar-in-the-gpui-zip.md)); `tsconfig.json` and `.oxlintrc.json` leave them out, as code of another tree. In Git Bash:
+
+```sh
+for f in fetchZip.ts switch.ts switch.ps1; do
+  git show v1.0.0-rc.9:src/main/updates/$f > test/fixtures/updates/v1.0.0-rc.9/$f
+done
+```
+
+`git hash-object` of each file equals `git rev-parse v1.0.0-rc.9:src/main/updates/<file>`.
