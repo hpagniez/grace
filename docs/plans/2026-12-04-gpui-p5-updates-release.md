@@ -207,6 +207,8 @@ What slice 10 built: `build/res.rs` writes the version resource beside the icon 
 6. `npm run bench:gpui` on the GPUI build, reported not judged (R7.1).
 7. The record in `docs/checks/<date>-gpui-p5-exit.md`; every row above ticked or handed on by its Proof text; #278's State edited, its #334 line saying P6. #284 stays open until the owner closes it by hand.
 
+What slice 11 built: the [check record](../checks/2026-12-07-gpui-p5-exit.md): the four regressions and the contract table proven from CI's Windows job, `switch.ps1` unchanged since `8b8dac8`, what SignPath has not proven, and the bench of CI's `gpui-idle` job; the open parity rows classified, LF-01, LF-06 and LF-07 handed on to P6 in their Proof. No code or test changed. The by-hand checks of steps 3 and 4 are not run yet, and AU-20, AU-21 and `PropertiesDialog.test.tsx` stay open. Step 3 found one thing this plan did not say: `1.0.0-rc.9` validates its `app.asar` against a hash in `Grace.exe` (`forge.config.mts` at the tag), so the released zip cannot be patched by editing that file.
+
 ## Redesigns
 
 Changes from Electron Grace's design (guide R3.6). The rows below are decided by this plan; each slice adds its own in its PR. None touches the contract.
