@@ -4,7 +4,15 @@
 // `npm run package:gpui` laid out, named by GRACE_GPUI_ZIP: release.yml's gpui build sets it; `npm test` skips this.
 // No network: the zip is on disk, and the data folder's settings and the plan's carried ones turn the startup check off.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
