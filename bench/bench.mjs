@@ -9,8 +9,9 @@
 // after one warm-up per build and alternate between the builds. Release mode adds the fresh-profile start, the minimised
 // idle CPU and the 10,000-test project, and needs bench/limits.json. A worse number never fails the bench; only a failure
 // to measure does (exit 1). The windows open on the first screen that is not the main one, when there is one.
-// A GPUI build (ADR 0031; no resources/app.asar) is started without Playwright (gpui.mjs) and takes the size, start, idle
-// and wake-up measures only, its minimised ones in every mode, until its views come (migration guide R7).
+// A GPUI build (ADR 0031; no resources/app.asar, or the empty one of ADR 0034) is started without Playwright
+// (gpui.mjs) and takes the size, start, idle and wake-up measures only, its minimised ones in every mode, until its
+// views come (migration guide R7).
 // `--watch`, for GPUI builds, takes the idle measures with the 2,000-test project open and watch mode on, in place of
 // the home screen (docs/specs/2026-11-03-watch-mode.md, Cost).
 // `--limits-from` measures nothing: it turns the rounds of a release-mode bench.json of build B into bench/limits.json.
