@@ -2,7 +2,7 @@
 
 # Checks
 
-- 2026-12-07 [GPUI Grace check: phase P5's exit](2026-12-07-gpui-p5-exit.md): P5 exit: the four regressions and the contract hold on CI, switch.ps1 unchanged; the by-hand update, rollback and left-over checks are not run yet
+- 2026-12-07 [GPUI Grace check: phase P5's exit](2026-12-07-gpui-p5-exit.md): P5 exit: update and rollback pass by hand, regressions and contract hold on CI; FAILS on the debugger: a paused debug run resumes by itself after 10 s
 - 2026-11-26 [GPUI Grace check: phase P4's exit](2026-11-26-gpui-p4-exit.md): P4 exit: #236, listener and real build tools pass; watch idle 109 vs 94 ms a minute on and off; debugger by hand and #407 not run
 - 2026-11-25 [GPUI Grace check: phase P3's exit](2026-11-25-gpui-p3-exit.md): P3 exit: HTTP tab 33 ms at 10,000 tests; VS Code, save, cURL pass; Escape did not cancel a tab drag (fixed by #397); by-ear check not run
 - 2026-11-12 [GPUI Grace check: VL-29 after #351, on Windows](2026-11-12-gpui-p2-vl29.md): VL-29 passes: GPUI Grace's CPU in a 2,000-test run is 1,156 ms against Electron's 4,922 ms
