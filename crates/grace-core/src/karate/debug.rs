@@ -176,7 +176,11 @@ impl Shared {
         let read = (&mut lines).take(FIRST_LINE).read_until(b'\n', &mut first);
         let line = first.strip_suffix(b"\n").unwrap_or(&first);
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let kept = read.is_ok() && same_token(line, &self.token) && self.keep(id);
+        // the limit is lifted on the handle that reads: on Windows each clone of a socket keeps its own
+        let kept = read.is_ok()
+            && same_token(line, &self.token)
+            && lines.get_ref().set_read_timeout(None).is_ok()
+            && self.keep(id);
         if kept {
             let mut line = String::new();
             loop {
@@ -236,7 +240,7 @@ impl Shared {
             let Some(s) = c.open.get(&id).and_then(|s| s.try_clone().ok()) else {
                 return false;
             };
-            if s.set_read_timeout(None).is_err() || s.set_write_timeout(Some(WRITE_LIMIT)).is_err() {
+            if s.set_write_timeout(Some(WRITE_LIMIT)).is_err() {
                 return false;
             }
             c.socket = Some(s);
