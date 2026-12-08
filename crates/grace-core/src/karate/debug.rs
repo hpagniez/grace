@@ -113,6 +113,8 @@ struct Shared {
     conn: Mutex<Conn>,
     port: u16,
     token: String,
+    /// `TOKEN_WAIT`, but in tests.
+    token_wait: Duration,
     on_pause: OnPause,
     on_end: OnEnd,
 }
@@ -143,7 +145,7 @@ impl Shared {
             if c.closed || !c.listening {
                 break; // the stream and the listener close here
             }
-            if stream.set_read_timeout(Some(TOKEN_WAIT)).is_err() {
+            if stream.set_read_timeout(Some(self.token_wait)).is_err() {
                 continue;
             }
             let Ok(clone) = stream.try_clone() else {
@@ -174,7 +176,11 @@ impl Shared {
         let read = (&mut lines).take(FIRST_LINE).read_until(b'\n', &mut first);
         let line = first.strip_suffix(b"\n").unwrap_or(&first);
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let kept = read.is_ok() && same_token(line, &self.token) && self.keep(id);
+        // the limit is lifted on the handle that reads: on Windows each clone of a socket keeps its own
+        let kept = read.is_ok()
+            && same_token(line, &self.token)
+            && lines.get_ref().set_read_timeout(None).is_ok()
+            && self.keep(id);
         if kept {
             let mut line = String::new();
             loop {
@@ -234,7 +240,7 @@ impl Shared {
             let Some(s) = c.open.get(&id).and_then(|s| s.try_clone().ok()) else {
                 return false;
             };
-            if s.set_read_timeout(None).is_err() || s.set_write_timeout(Some(WRITE_LIMIT)).is_err() {
+            if s.set_write_timeout(Some(WRITE_LIMIT)).is_err() {
                 return false;
             }
             c.socket = Some(s);
@@ -274,6 +280,15 @@ impl DebugSession {
         on_pause: impl Fn(ListenerPause) + Send + Sync + 'static,
         on_end: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
+        Self::open_waiting(TOKEN_WAIT, breakpoints, on_pause, on_end)
+    }
+
+    fn open_waiting(
+        token_wait: Duration,
+        breakpoints: Vec<Breakpoint>,
+        on_pause: impl Fn(ListenerPause) + Send + Sync + 'static,
+        on_end: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
         let token = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -286,6 +301,7 @@ impl DebugSession {
             }),
             port: listener.local_addr()?.port(),
             token,
+            token_wait,
             on_pause: Box::new(on_pause),
             on_end: Box::new(on_end),
         });
@@ -397,9 +413,14 @@ mod tests {
 
     /// A session with a breakpoint on debug.feature:8, and its pauses and ends as they come.
     fn open() -> (DebugSession, Receiver<ListenerPause>, Receiver<()>) {
+        open_waiting(TOKEN_WAIT)
+    }
+
+    fn open_waiting(token_wait: Duration) -> (DebugSession, Receiver<ListenerPause>, Receiver<()>) {
         let (pause_tx, pauses) = mpsc::channel();
         let (end_tx, ends) = mpsc::channel();
-        let s = DebugSession::open(
+        let s = DebugSession::open_waiting(
+            token_wait,
             vec![bp("debug.feature", 8)],
             move |p| pause_tx.send(p).unwrap(),
             move || {
@@ -587,6 +608,28 @@ mod tests {
             assert_eq!(late.kind(), io::ErrorKind::ConnectionRefused);
             s.set_breakpoints(Vec::new());
             s.command(DebugCommand::Pause);
+        }
+
+        // A paused run sends nothing for as long as the person looks at it (#455)
+        #[test]
+        fn keeps_a_listener_that_is_idle_past_the_token_wait() {
+            let wait = Duration::from_millis(500);
+            let (s, pauses, ends) = open_waiting(wait);
+            let mut c = Client::connect(s.port());
+            c.send(s.token());
+            c.line();
+            assert_eq!(ends.recv_timeout(wait * 3), Err(mpsc::RecvTimeoutError::Timeout));
+            c.send(&pause_json().to_string());
+            pauses.recv_timeout(LIMIT).unwrap();
+            s.command(DebugCommand::Continue);
+            assert_eq!(c.line(), r#"{"command":"continue"}"#);
+        }
+
+        #[test]
+        fn closes_a_connection_that_sends_nothing_within_the_token_wait() {
+            let (s, _p, _e) = open_waiting(Duration::from_millis(100));
+            let mut silent = Client::connect(s.port());
+            assert!(silent.closed());
         }
 
         // Added: the token is never in what the session shows of itself
