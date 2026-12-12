@@ -139,8 +139,10 @@ describe("Run all", () => {
   const PEAKS = { appPeakMB: 120, javaPeakMB: 300, appCpuMs: 900, javaCpuMs: 4000 };
 
   /** A started Grace and the bench's hands, recording what is done in order; `events` is the run's events file. */
-  function stand(opts: { started?: boolean; a11y?: boolean; lastExit?: number | null } = {}) {
-    const { started = true, a11y = false, lastExit = 1000 } = opts;
+  function stand(
+    opts: { started?: boolean; finished?: boolean; a11y?: boolean; lastExit?: number | null } = {},
+  ) {
+    const { started = true, finished = true, a11y = false, lastExit = 1000 } = opts;
     const steps: string[] = [];
     const probes = probeReader();
     const app = { pid: 7, probes };
@@ -160,7 +162,8 @@ describe("Run all", () => {
         if (started)
           setTimeout(() => {
             if (a11y) probes.feed({ name: "a11y_active", ms: 1100 });
-            probes.feed({ name: "run_finished", ms: 1250 });
+            if (finished) probes.feed({ name: "run_finished", ms: 1250 });
+            probes.feed({ name: "run_over", ms: 1250 });
           }, 5);
         return "990";
       },
@@ -199,6 +202,11 @@ describe("Run all", () => {
     const { app, deps, steps } = stand({ started: false });
     await expect(measureRun(app, deps)).rejects.toThrow(/Run all did not start.*300, 40/);
     expect(steps.at(-1)).toBe("sampler stopped");
+  });
+
+  it("fails at once when the run ends other than Finished", async () => {
+    const { app, deps } = stand({ finished: false });
+    await expect(measureRun(app, deps)).rejects.toThrow(/not Finished/);
   });
 
   it("fails the round when an accessibility client connected during the run", async () => {

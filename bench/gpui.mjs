@@ -128,7 +128,8 @@ export function probeReader() {
 
 /**
  * Throws when Grace printed `a11y_active`: a UI Automation client asked for its tree, and its views drew without their
- * cache from then on (`window.rs`, `cached_as`), so the round measured another Grace than the one a person runs.
+ * cache from then on (`window.rs`, `cached_as`), so the round measured another Grace than the one a person runs. Grace
+ * marks it in a render, so a client that connects while the window is minimised shows only at the next one.
  * @param {{ probes: { seen: Map<string, number> } }} app
  */
 export function checkNoA11y(app) {
@@ -226,9 +227,10 @@ export async function startGpui(exe, { project, at, dataDir, watch = false, onSp
 
 /**
  * Run all on a started Grace, as bench.mjs `interactive` does on Electron Grace: the sampler on, a real click on Run
- * all where `grace-drive locate` found it, then the run's figures once Grace marks `run_finished`. `run.finishedLag` is
- * that mark against Karate's last test. Rejects, and stops the sampler, when the click starts no run in a minute (no run
- * folder: the click missed), the run does not finish in 30 minutes, Grace dies, or it printed `a11y_active`.
+ * all where `grace-drive locate` found it, then the run's figures once Grace marks `run_over`. `run.finishedLag` is
+ * `run_finished` against Karate's last test. Rejects, and stops the sampler, when the click starts no run in a minute
+ * (no run folder: the click missed), the run does not end in 30 minutes or ends other than Finished, Grace dies, or it
+ * printed `a11y_active`.
  * @param {{ pid: number, probes: ReturnType<typeof probeReader> }} app
  * @param {{
  *   runAll: { x: number, y: number },
@@ -256,7 +258,10 @@ export async function measureRun(app, deps) {
         throw new Error(
           `Run all did not start in ${startMs / 1000} s: the click at ${at.join(", ")} started no run`,
         );
-    const finished = await app.probes.waitFor("run_finished", limitMs);
+    await app.probes.waitFor("run_over", limitMs);
+    const finished = app.probes.seen.get("run_finished");
+    if (finished === undefined)
+      throw new Error("Run all ended Cancelled or Run failed, not Finished");
     // the sampler ignores a root that exits mid-run and keeps its figures so far: that is not a measurement
     if (!deps.alive(app.pid)) throw new Error("the app exited during Run all");
     checkNoA11y(app);

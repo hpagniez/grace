@@ -519,7 +519,8 @@ mod the_clock {
 }
 
 /// The bench's `run.finishedLag` (P6 plan, slice 1): `run_finished` once per run, when the outcome first shows
-/// "Finished", and only with the probe on.
+/// "Finished", and `run_over` once per run whatever its end, so the bench need not wait out a run that ended otherwise;
+/// only with the probe on.
 mod run_finished_probe {
     use super::*;
 
@@ -544,7 +545,10 @@ mod run_finished_probe {
     fn marks_each_finished_run_once(cx: &mut TestAppContext) {
         crate::probe::testing::set_on(true);
         run_twice(cx);
-        assert_eq!(crate::probe::testing::marks(), ["run_finished", "run_finished"]);
+        assert_eq!(
+            crate::probe::testing::marks(),
+            ["run_finished", "run_over", "run_over", "run_finished", "run_over"]
+        );
         crate::probe::testing::set_on(false);
     }
 
