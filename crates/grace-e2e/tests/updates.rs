@@ -705,6 +705,97 @@ fn the_install_dialog_asks_which_data_to_use() {
         .unwrap();
 }
 
+/// TEMPORARY (#461): clicks the install dialog's radio as the test above does, 100 times, and records where the
+/// radio was in the tree clicked from, where it was after the click, the pointer and the focus. Always fails, so
+/// libtest prints the record.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn loop_461_install_dialog_click() {
+    use std::time::Instant;
+    let xdo = |args: &[&str]| -> String {
+        std::process::Command::new("xdotool")
+            .args(args)
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_else(|e| e.to_string())
+    };
+    let saved = |t: &Node| {
+        t.all()
+            .into_iter()
+            .find(|n| n.role == Role::RadioButton && n.name.starts_with("Use the data you had in"))
+            .cloned()
+    };
+    let y =
+        |r: Option<grace_e2e::Rect>| r.map_or("-".to_string(), |r| format!("{},{} {}x{}", r.x, r.y, r.width, r.height));
+    let (mut out, mut passes, mut fails) = (String::new(), 0, 0);
+    for i in 0..100 {
+        let (app, tree) = dialog("switch-install");
+        let seen = Instant::now();
+        let radio = saved(&tree).unwrap();
+        let dialog_rect = tree
+            .all()
+            .into_iter()
+            .find(|n| n.role == Role::Dialog)
+            .and_then(|n| n.rect);
+        app.click(&radio).unwrap();
+        let clicked = seen.elapsed().as_millis();
+        let mouse = xdo(&["getmouselocation", "--shell"]);
+        let focus = xdo(&["getwindowfocus"]);
+        let geometry = xdo(&["getwindowgeometry", "--shell", &focus]);
+        let mut samples = Vec::new();
+        while seen.elapsed() < Duration::from_millis(700) {
+            if let Ok(t) = app.tree()
+                && let Some(r) = saved(&t)
+            {
+                samples.push(format!(
+                    "{}ms:{}{}",
+                    seen.elapsed().as_millis(),
+                    r.rect.map_or(-1, |r| r.y),
+                    if r.states.checked { "*" } else { "" }
+                ));
+            }
+        }
+        let ok = app
+            .wait_for("checked", Duration::from_secs(3), |t| {
+                saved(t).is_some_and(|r| r.states.checked)
+            })
+            .is_ok();
+        let after = app.tree().unwrap();
+        let settled = saved(&after).and_then(|r| r.rect);
+        let settled_dialog = after
+            .all()
+            .into_iter()
+            .find(|n| n.role == Role::Dialog)
+            .and_then(|n| n.rect);
+        let focused = after
+            .all()
+            .into_iter()
+            .find(|n| n.states.focused)
+            .map_or("-".to_string(), |n| format!("{:?} {:?}", n.role, n.name));
+        if ok {
+            passes += 1;
+        } else {
+            fails += 1;
+        }
+        out.push_str(&format!(
+            "#{i} {} clicked-from radio={} dialog={} | settled radio={} dialog={} | click at {clicked}ms | {mouse} | \
+             focus={focus} [{geometry}] | focused node {focused} | samples {}\n",
+            if ok { "PASS" } else { "FAIL" },
+            y(radio.rect),
+            y(dialog_rect),
+            y(settled),
+            y(settled_dialog),
+            samples.join(" "),
+        ));
+    }
+    panic!("loop #461: {passes} passed, {fails} failed\n{out}");
+}
+
 /// The install's progress dialog, which the e2e build opens on `GRACE_E2E_VIEW`: an e2e build is not packaged and
 /// installs nothing (R13.1). R8: the title, the bar with its value and name, the step's words, Cancel; none at the
 /// hand-over; a failure's message with the release page and Close.
