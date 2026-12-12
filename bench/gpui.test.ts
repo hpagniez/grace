@@ -2,7 +2,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkNoA11y, isGpui, parseProbe, probeReader, readiness, seedSettings } from "./gpui.mjs";
+import {
+  checkNoA11y,
+  isGpui,
+  measureRun,
+  parseProbe,
+  probeReader,
+  readiness,
+  seedSettings,
+} from "./gpui.mjs";
 
 describe("parseProbe", () => {
   it("reads the line crates/grace/src/probe.rs prints", () => {
@@ -124,5 +132,82 @@ describe("a measured round", () => {
     expect(() => checkNoA11y({ probes })).not.toThrow();
     probes.feed({ name: "a11y_active", ms: 4 });
     expect(() => checkNoA11y({ probes })).toThrow(/accessibility client/);
+  });
+});
+
+describe("Run all", () => {
+  const PEAKS = { appPeakMB: 120, javaPeakMB: 300, appCpuMs: 900, javaCpuMs: 4000 };
+
+  /** A started Grace and the bench's hands, recording what is done in order; `events` is the run's events file. */
+  function stand(opts: { started?: boolean; a11y?: boolean; lastExit?: number | null } = {}) {
+    const { started = true, a11y = false, lastExit = 1000 } = opts;
+    const steps: string[] = [];
+    const probes = probeReader();
+    const app = { pid: 7, probes };
+    let clicked = false;
+    const deps = {
+      runAll: { x: 300, y: 40 },
+      startSampler: (pid: number) => {
+        steps.push(`sampler ${pid}`);
+        return {
+          ready: Promise.resolve().then(() => void steps.push("sampler ready")),
+          stop: async () => (steps.push("sampler stopped"), PEAKS),
+        };
+      },
+      drive: async (args: string[]) => {
+        steps.push(`drive ${args.join(" ")}`);
+        clicked = true;
+        if (started)
+          setTimeout(() => {
+            if (a11y) probes.feed({ name: "a11y_active", ms: 1100 });
+            probes.feed({ name: "run_finished", ms: 1250 });
+          }, 5);
+        return "990";
+      },
+      eventsFile: () => (clicked && started ? "events.jsonl" : null),
+      lastExit: (file: string | null) => (steps.push(`last exit of ${file}`), lastExit),
+      alive: () => true,
+      startMs: 50,
+    };
+    return { app, deps, steps };
+  }
+
+  it("starts the sampler, clicks Run all, waits for Finished, then takes the figures", async () => {
+    const { app, deps, steps } = stand();
+    await expect(measureRun(app, deps)).resolves.toEqual({
+      "run.memory.app": 120,
+      "run.memory.java": 300,
+      "run.cpu.app": 900,
+      "run.cpu.java": 4000,
+      "run.finishedLag": 250,
+    });
+    expect(steps).toEqual([
+      "sampler 7",
+      "sampler ready",
+      "drive click 7 300 40",
+      "sampler stopped",
+      "last exit of events.jsonl",
+    ]);
+  });
+
+  it("reads no lag when the run left no test in its events file", async () => {
+    const { app, deps } = stand({ lastExit: null });
+    expect((await measureRun(app, deps))["run.finishedLag"]).toBeNull();
+  });
+
+  it("fails soon when the click started no run, and stops the sampler", async () => {
+    const { app, deps, steps } = stand({ started: false });
+    await expect(measureRun(app, deps)).rejects.toThrow(/Run all did not start.*300, 40/);
+    expect(steps.at(-1)).toBe("sampler stopped");
+  });
+
+  it("fails the round when an accessibility client connected during the run", async () => {
+    const { app, deps } = stand({ a11y: true });
+    await expect(measureRun(app, deps)).rejects.toThrow(/accessibility client/);
+  });
+
+  it("fails when Grace died during the run", async () => {
+    const { app, deps } = stand();
+    await expect(measureRun(app, { ...deps, alive: () => false })).rejects.toThrow(/exited/);
   });
 });

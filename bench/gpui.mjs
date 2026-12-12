@@ -5,8 +5,13 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { killTree, removeDir } from "./app.mjs";
 
+/** Run all gets 30 minutes; a run that takes longer cannot be measured. */
+const RUN_LIMIT_MS = 30 * 60_000;
+/** A run that has not started a minute after the click never will: the click missed. */
+const RUN_START_MS = 60_000;
 /** How long a start may take until the tests tree shows: the dry run of the 10,000-test project is slow. */
 const START_LIMIT_MS = 120_000;
 /** How long it may take with watch mode on, which comes once the project is open. */
@@ -216,5 +221,55 @@ export async function startGpui(exe, { project, at, dataDir, watch = false, onSp
   } catch (e) {
     await stop({ keepData: dataDir !== undefined }).catch(() => {});
     throw e;
+  }
+}
+
+/**
+ * Run all on a started Grace, as bench.mjs `interactive` does on Electron Grace: the sampler on, a real click on Run
+ * all where `grace-drive locate` found it, then the run's figures once Grace marks `run_finished`. `run.finishedLag` is
+ * that mark against Karate's last test. Rejects, and stops the sampler, when the click starts no run in a minute (no run
+ * folder: the click missed), the run does not finish in 30 minutes, Grace dies, or it printed `a11y_active`.
+ * @param {{ pid: number, probes: ReturnType<typeof probeReader> }} app
+ * @param {{
+ *   runAll: { x: number, y: number },
+ *   startSampler: (pid: number) => { ready: Promise<void>, stop(): Promise<{ appPeakMB: number, javaPeakMB: number, appCpuMs: number, javaCpuMs: number }> },
+ *   drive: (args: string[]) => Promise<string>,
+ *   eventsFile: () => string | null,
+ *   lastExit: (eventsFile: string | null) => number | null,
+ *   alive: (pid: number) => boolean,
+ *   startMs?: number,
+ *   limitMs?: number,
+ * }} deps `eventsFile` is the newest run's events file, null while the project has no run
+ * @returns {Promise<Record<string, number | null>>}
+ */
+export async function measureRun(app, deps) {
+  const { runAll, eventsFile, startMs = RUN_START_MS, limitMs = RUN_LIMIT_MS } = deps;
+  const sampler = deps.startSampler(app.pid);
+  let stopped = false;
+  const stop = () => ((stopped = true), sampler.stop());
+  try {
+    await sampler.ready; // its PowerShell is slow to start, and a run is short
+    const at = [runAll.x, runAll.y].map((n) => String(Math.round(n)));
+    await deps.drive(["click", String(app.pid), ...at]);
+    for (const until = Date.now() + startMs; eventsFile() === null; await sleep(250))
+      if (Date.now() > until)
+        throw new Error(
+          `Run all did not start in ${startMs / 1000} s: the click at ${at.join(", ")} started no run`,
+        );
+    const finished = await app.probes.waitFor("run_finished", limitMs);
+    // the sampler ignores a root that exits mid-run and keeps its figures so far: that is not a measurement
+    if (!deps.alive(app.pid)) throw new Error("the app exited during Run all");
+    checkNoA11y(app);
+    const peaks = await stop();
+    const last = deps.lastExit(eventsFile());
+    return {
+      "run.memory.app": peaks.appPeakMB,
+      "run.memory.java": peaks.javaPeakMB,
+      "run.cpu.app": peaks.appCpuMs,
+      "run.cpu.java": peaks.javaCpuMs,
+      "run.finishedLag": last === null ? null : Math.round(finished - last),
+    };
+  } finally {
+    if (!stopped) await stop().catch(() => {});
   }
 }
