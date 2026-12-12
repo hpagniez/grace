@@ -10,10 +10,10 @@
 // idle CPU and the 10,000-test project, and needs bench/limits.json. A worse number never fails the bench; only a failure
 // to measure does (exit 1). The windows open on the first screen that is not the main one, when there is one.
 // A GPUI build (ADR 0031; no resources/app.asar, or the empty one of ADR 0034) is started without Playwright
-// (gpui.mjs) and takes the size, start, idle and wake-up measures only, its minimised ones in every mode, until its
-// views come (migration guide R7).
-// `--watch`, for GPUI builds, takes the idle measures with the 2,000-test project open and watch mode on, in place of
-// the home screen (docs/specs/2026-11-03-watch-mode.md, Cost).
+// (gpui.mjs), with the 2,000-test project open as Electron Grace is, and read through its probes: the size, start, tree,
+// idle and wake-up measures, its minimised ones in every mode (migration guide R7).
+// `--watch`, for GPUI builds, takes the start and idle measures with watch mode on for that project
+// (docs/specs/2026-11-03-watch-mode.md, Cost).
 // `--limits-from` measures nothing: it turns the rounds of a release-mode bench.json of build B into bench/limits.json.
 import { execFileSync } from "node:child_process";
 import {
@@ -31,7 +31,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeBigProject } from "../e2e/big-project.ts";
 import { startApp, startTimes } from "./app.mjs";
-import { isGpui, startGpui } from "./gpui.mjs";
+import { checkNoA11y, isGpui, startGpui } from "./gpui.mjs";
 import { judge, makeLimits } from "./judge.mjs";
 import { MEASURES, RUN_PHASE } from "./measures.mjs";
 import {
@@ -49,7 +49,6 @@ import { median, order } from "./stats.mjs";
 import {
   folderMB,
   minimise,
-  placeWindow,
   sample,
   screens,
   startSampler,
@@ -187,22 +186,22 @@ async function launch(
 }
 
 /**
- * Starts a GPUI build, then puts its window where the bench puts Electron Grace's: GPUI Grace cannot be told where to
- * open before it remembers its window (phase P2). A window that cannot be moved stays where it opened, and says so.
- * @returns {Promise<App & { paintMs: number }>}
+ * Starts a GPUI build on `project`, its window where the bench puts Electron Grace's, and waits for its tests tree.
+ * @returns {Promise<Awaited<ReturnType<typeof startGpui>>>}
  */
 async function launchGpui(
   /** @type {string} */ exe,
-  /** @type {{ dataDir?: string, watch?: string }} */ opts,
+  /** @type {{ project: string, dataDir?: string, watch?: boolean }} */ opts,
 ) {
   /** @type {number | undefined} */
   let pid;
   try {
-    const app = await startGpui(exe, { ...opts, onSpawn: (p) => starting.add((pid = p)) });
+    const app = await startGpui(exe, {
+      ...opts,
+      at: windowAt,
+      onSpawn: (p) => starting.add((pid = p)),
+    });
     live.add(app);
-    await placeWindow(app.pid, { ...windowAt, width: 1400, height: 900 }).catch((e) =>
-      log(`the window stays where it opened: ${e.message}`),
-    );
     return app;
   } finally {
     if (pid !== undefined) starting.delete(pid);
@@ -228,10 +227,11 @@ async function starts(
   gpui = false,
 ) {
   if (gpui) {
-    // its first frame is the probe's; it has no tree yet
-    const app = await launchGpui(exe, { dataDir });
+    // its first frame and its tree are the probes'
+    const app = await launchGpui(exe, { project, dataDir });
     await halt(app, { keepData: true });
-    return { dataDir: app.dataDir, paintMs: app.paintMs, treeMs: null };
+    checkNoA11y(app);
+    return { dataDir: app.dataDir, paintMs: app.paintMs, treeMs: app.treeMs };
   }
   const app = await launch(exe, { project, dataDir, cdp: true });
   try {
@@ -250,8 +250,8 @@ const cpu = (/** @type {Awaited<ReturnType<typeof sample>>} */ s) => s.app.cpuMs
 
 /**
  * Idle on `dataDir` with no CDP: memory after 20 s, then the CPU over 60 s shown and, in release mode or for a GPUI
- * build, minimised, with the wake-ups of the tree's threads over that minute (ADR 0031). With `watch`, a GPUI build has
- * `project` open with watch mode on, and the 20 s start once it is.
+ * build, minimised, with the wake-ups of the tree's threads over that minute (ADR 0031). A GPUI build's 20 s start once
+ * its tree shows, Electron Grace's at the spawn; with `watch`, once watch mode is on too.
  */
 async function idle(
   /** @type {string} */ exe,
@@ -262,7 +262,7 @@ async function idle(
   watch = false,
 ) {
   const app = gpui
-    ? await launchGpui(exe, { dataDir, watch: watch ? project : undefined })
+    ? await launchGpui(exe, { project, dataDir, watch })
     : await launch(exe, { project, dataDir, cdp: false });
   try {
     await sleep(SETTLE_MS);
@@ -289,6 +289,7 @@ async function idle(
       out["idle.wakeups.minimised"] = woke.own;
       out["idle.wakeups.gpu"] = woke.gpu;
     }
+    if ("probes" in app) checkNoA11y(/** @type {Awaited<ReturnType<typeof startGpui>>} */ (app));
     return out;
   } finally {
     await halt(app);
