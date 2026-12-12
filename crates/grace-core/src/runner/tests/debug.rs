@@ -490,6 +490,6 @@ fn masks_a_secret_of_every_kind_inside_json() {
     }
     events.iter().for_each(|e| strings(e, &mut texts));
     for secret in secrets {
-        assert!(!texts.iter().any(|s| s.contains(secret)), "{secret:?}");
+        assert!(!texts.iter().any(|s| s.contains(secret)));
     }
 }

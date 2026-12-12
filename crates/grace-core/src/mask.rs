@@ -659,8 +659,8 @@ mod tests {
         #[test]
         fn lists_the_forms_karate_writes_inside_json() {
             let forms = secret_forms("a\u{b}€\u{2028}");
-            assert!(forms.contains(&"a\\u000B\\u20AC\\u2028".to_string()), "{forms:?}");
-            assert!(forms.contains(&"a\\u000B€\\u2028".to_string()), "{forms:?}");
+            assert!(forms.contains(&"a\\u000B\\u20AC\\u2028".to_string()));
+            assert!(forms.contains(&"a\\u000B€\\u2028".to_string()));
         }
     }
 
@@ -778,7 +778,7 @@ mod tests {
             assert!(list.iter().all(|v| v == MASK), "{masked}");
             for (secret, forms) in SECRETS.iter().zip(COMPACT.iter().zip(PRETTY)) {
                 for form in [*secret, forms.0, forms.1, json_escape(secret).as_str()] {
-                    assert!(!masked.contains(form), "{form:?} in {masked}");
+                    assert!(!masked.contains(form), "{masked}");
                 }
             }
         }
