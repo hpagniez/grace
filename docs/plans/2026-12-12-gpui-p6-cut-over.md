@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 285
 summary: "GPUI phase 6 in ten slices: the bench measures and judges GPUI Grace, the cut-over's gates, the Electron app removed on develop, release 1.0.0-rc.10"
 ---
@@ -40,22 +40,23 @@ Counted from the parity file on `develop` at `49d61aa`: 9 rows are `☐`, 881 ar
 
 ## What the owner changed in the guide
 
-Answered on 2026-12-12, each on the planning session's recommendation. The owner's reason for the first: nobody uses the app yet, so backward compatibility is not worth a check by hand. This plan's PR writes them into the guide's R10.
+Answered on 2026-12-12, each on the planning session's recommendation: the first four before the plan was written, the fifth with its approval ([question 1](#questions-answered-by-the-owner)). The owner's reason for the first: nobody uses the app yet, so backward compatibility is not worth a check by hand. This plan's PR writes them into the guide's R10.
 
 1. **R10.4, the update and rollback by hand, is not repeated.** It is met by the P5 exit record. The updater stays as P5 built it: no contract part changes and no code is removed. What stays unproven until `1.0.0-rc.10` is published: a released `1.0.0-rc.9` finding and installing a real GPUI release. The releases are immutable, so a failure there is repaired by `1.0.0-rc.11`, never by changing rc.10.
 2. **The Electron app is removed on `develop`, in slices,** not on the release branch: a PR into a release branch gets no CI. It happens only after the gates hold and the owner says go. The release branch carries the version bump, the check record and fixes, as [release.md](../process/release.md) says. An Electron hotfix, if one were ever wanted, is cut from `main`.
 3. **The bench stays JavaScript.** P6 removes the Electron app, Solid, Vite, Tailwind, Electron Forge and the Playwright suite. Node, `package.json` (the version's home), oxlint, TypeScript's check, Vitest for the bench's and the scripts' tests, and the scripts stay. Porting the bench to Rust is a follow-up issue.
 4. **R10.2, the three e2e runs, are on CI only:** three runs in a row of `test.yml` by hand on GitHub's Windows runner. The reference machine is used for the release benchmark and the Narrator check only.
+5. **R10.3, the release benchmark, conditions the release, not the removal.** It is run and judged once, on the release branch, as [release.md](../process/release.md) says. What is known before the removal is slice 4's rehearsal on CI. The new bench's first judged run on the reference machine therefore comes after the Electron app is gone, and a miss holds the release.
 
 ## Gates
 
-The guide's R10, as changed above, and with question 1 taken as (a) until the owner answers it: the table's R10.3 row, slice 6's step 3 and slice 10's step 2 change if he picks (b). Slice 6 records them in one check record; the removal starts only once they hold and the owner has written `Decision: go` in it. The benchmark is the one gate judged after the removal, and it can only hold the release: a miss is repaired in GPUI Grace, since Electron Grace is not coming back whatever it reads (ADR 0031).
+The guide's R10, as changed above. Slice 6 records them in one check record; the removal starts only once they hold and the owner has written `Decision: go` in it. The benchmark is the one gate judged after the removal, and it can only hold the release: a miss is repaired in GPUI Grace, since Electron Grace is not coming back whatever it reads (ADR 0031).
 
 | Gate | How it is met |
 |---|---|
 | R10.1 Every parity row ported or an accepted `n/a` | No `☐` row after slice 5; the record lists every `n/a` row with its reason, and the owner accepts the list |
 | R10.2 The whole e2e suite green three times running on Windows | Three `test.yml` runs by hand on one commit of `develop`, each started once the one before has ended (a second run on the same ref cancels the first), each green on its first attempt in GPUI Grace's Windows e2e step, with its commit recorded. A failed attempt, or a merge into `develop` between two runs, starts the count again; a failure gets an issue |
-| R10.3 The release benchmark against `1.0.0-rc.9` | Before the removal: slice 4's rehearsal on a GitHub VM, reported and not judged. Judged once, on the release branch (slice 10, question 1): build A the released rc.9, build B the GPUI zip, on the reference machine, on the owner's go: pass, or a miss with an analysis and the owner's `Decision: go` |
+| R10.3 The release benchmark against `1.0.0-rc.9` | Before the removal: slice 4's rehearsal on a GitHub VM, reported and not judged. Judged once, on the release branch (slice 10, answer 5): build A the released rc.9, build B the GPUI zip, on the reference machine, on the owner's go: pass, or a miss with an analysis and the owner's `Decision: go` |
 | R10.4 Update and rollback by hand | Met by the P5 exit record (answer 1) |
 | R10.5 Narrator reads the main flows | By hand on the reference machine, on the owner's go: open, run, read a failure, the HTTP list, settings |
 
@@ -99,7 +100,7 @@ LF-01 stays open until slice 3. Says `Part of #334`.
 
 ### Slice 2: how the bench judges a GPUI build
 
-1. A decision record, `docs/decisions/0035-<title>.md`, with what the owner approves by approving this plan (question 7):
+1. A decision record, `docs/decisions/0035-<title>.md`, as the owner answered (question 7):
    - The `page.*` measures and their 8 limits go at the cut-over, as ADR 0031 said.
    - `idle.wakeups.minimised` is judged against 5 a second, as ADR 0031 said.
    - On a GPUI build, `smooth.<action>.<state>.paint` is the time from the input to the first frame drawn after it, and `smooth.<action>.<state>.frame` and `smooth.run.frame` are the longest time the window's thread took to answer a message during the action or the run (a `WM_NULL` sent in a loop from outside, as the [P2 exit check](../checks/2026-11-10-gpui-p2-exit.md) measured VL-26 to VL-29). That is what a long gap between two frames meant in Electron Grace: the window not answering.
@@ -145,7 +146,7 @@ A check record, `docs/checks/<date>-gpui-p6-gates.md`, docs only.
 2. R10.2: the three Windows runs, with their run numbers and counts.
 3. R10.3: slice 4's rehearsal, its table and what it cannot say; the judged run is slice 10's.
 4. R10.5: the session packages a test build and gives the owner the list of flows; the owner listens and says what Narrator read. About 15 minutes, on his go.
-5. The open issues the owner has said block the cut-over (question 2), each closed or accepted.
+5. The issues that block the go (question 2): #458 and #293 closed, #433 closed or decided by the owner on its numbers.
 6. The record ends with the owner's line: `Decision: go` or `Decision: no-go` for the cut-over.
 
 The session follows [owner-machine](../process/owner-machine.md): a worktree under the temp folder, a fresh data folder, everything removed after.
@@ -198,17 +199,19 @@ Checks: `cargo test --workspace` on both systems, the Windows run by hand, `carg
 4. After the release is published, and only on the owner's word: a released `1.0.0-rc.9` updates to it, once, on the reference machine, added to the record.
 5. After the release, a docs PR into `develop` that says it closes #285 sets this plan to `built` (a release branch is exempt from that check, and GitHub ignores a closing keyword in a PR into `main`). The guide and the parity list become `built` only in a PR that closes #278, on the owner's word. #261's run-memory part is answered by the benchmark; #278's State.
 
-## Questions for the owner
+## Questions, answered by the owner
 
-Each with the planning session's recommendation first.
+Each was answered by the owner on 2026-12-12, who took the planning session's recommendation ("Approve all"). The facts, the options and the reasons below are the plan's.
 
-1. **The release benchmark, once or twice.** It takes the reference machine, quiet, for about an hour by the bench's own comment; slice 4's rehearsal gives the real time. (a) Once, on the release branch, as `release.md` says; the removal does not wait for it, and slice 4's rehearsal on CI is what is known before. A miss then holds the release, not the removal. This is a fifth change to the guide: R10.3 becomes a condition of the release, and the new bench's first judged run on the reference machine comes after the Electron app is gone. The guide is amended once the owner answers. (b) Twice: at the gates, before anything is removed, and again on the release branch. A run at the gates cannot stand for the release's: slice 8 changes both crates, and the weekly Cargo bump moves `Cargo.lock`.
-2. **Which open issues block the go.** Recommended to fix first: [#458](https://github.com/hpagniez/grace/issues/458) (Copy as cURL changes the body) and [#293](https://github.com/hpagniez/grace/issues/293) (a secret not masked inside a `json` value). [#433](https://github.com/hpagniez/grace/issues/433) (CPU while minimised with a project open) will show in the benchmark, now that GPUI Grace idles with a project open there (slice 1) and wake-ups are judged (slice 2): fix it, or decide on the numbers. The looks, [#457](https://github.com/hpagniez/grace/issues/457), [#459](https://github.com/hpagniez/grace/issues/459), [#460](https://github.com/hpagniez/grace/issues/460), and the verdicts not given in [#407](https://github.com/hpagniez/grace/issues/407): not blocking unless the owner says so. Each fix is its own Small PR beside the slices.
-3. **SignPath.** While `SIGNPATH_ORGANIZATION_ID` is unset, a tag publishes an unsigned `Grace.exe`, as rc.9 was. (a) Do not wait. (b) Hold the tag until SignPath has accepted the project and signed a test build.
-4. **The commit with the `BREAKING CHANGE:` footer.** (a) Slice 7's, which makes a tag build GPUI Grace. (b) Slice 8's, which removes the Electron app.
-5. **The README's pictures.** (a) From a Windows run on CI, if the `screens` tests can run there, taken by slice 9; else one run on the reference machine on the owner's go. (b) From the Linux `screens` run, whose headings are not semibold.
-6. **The version.** (a) `1.0.0-rc.10`: the number of the no-go release, which was never tagged. (b) `1.0.0-rc.11`, to keep rc.10 for the record of #259.
-7. **What a frame measure means on GPUI Grace** (slice 2's decision record). (a) `.frame` is the longest time the window took to answer, measured from outside, and `smooth.run.fps` goes with its limits: GPUI Grace draws only on a change, so gaps between frames and a frame rate say nothing of stutter. Against rc.9 those rows are then judged on their limits only: "better or worse than the last release" has no meaning between a gap and an answer time. (b) Keep the names' first meaning, the gap between two frames and the frames a second, and have Grace draw every screen refresh while the bench measures: comparable with Electron Grace's numbers, but it measures a Grace that draws more than the one a person runs.
+1. **The release benchmark, once or twice.** It takes the reference machine, quiet, for about an hour by the bench's own comment; slice 4's rehearsal gives the real time. The options were (a) once, on the release branch, the removal not waiting for it; (b) twice, at the gates before anything is removed and again on the release branch, since a run at the gates cannot stand for the release's (slice 8 changes both crates, and the weekly Cargo bump moves `Cargo.lock`). Answer: (a), which is the fifth change to the guide [above](#what-the-owner-changed-in-the-guide).
+2. **Which open issues block the go.** Answer: [#458](https://github.com/hpagniez/grace/issues/458) (Copy as cURL changes the body) and [#293](https://github.com/hpagniez/grace/issues/293) (a secret not masked inside a `json` value) are fixed first. [#433](https://github.com/hpagniez/grace/issues/433) (CPU while minimised with a project open) will show in the benchmark, now that GPUI Grace idles with a project open there (slice 1) and wake-ups are judged (slice 2): it is fixed, or the owner decides on the numbers. The looks, [#457](https://github.com/hpagniez/grace/issues/457), [#459](https://github.com/hpagniez/grace/issues/459), [#460](https://github.com/hpagniez/grace/issues/460), and the verdicts not given in [#407](https://github.com/hpagniez/grace/issues/407), do not block. Each fix is its own Small PR beside the slices, started on the owner's word.
+3. **SignPath.** While `SIGNPATH_ORGANIZATION_ID` is unset, a tag publishes an unsigned `Grace.exe`, as rc.9 was. Answer: the release does not wait for it.
+4. **The commit with the `BREAKING CHANGE:` footer.** Answer: slice 7's, which makes a tag build GPUI Grace; not slice 8's, which removes the Electron app.
+5. **The README's pictures.** Answer: from a Windows run on CI, if the `screens` tests can run there, taken by slice 9; else one run on the reference machine on the owner's go. Not from the Linux `screens` run, whose headings are not semibold.
+6. **The version.** Answer: `1.0.0-rc.10`, the number of the no-go release, which was never tagged.
+7. **What a frame measure means on GPUI Grace** (slice 2's decision record). The options were (a) `.frame` is the longest time the window took to answer, measured from outside, and `smooth.run.fps` goes with its limits; (b) the names' first meaning, the gap between two frames and the frames a second, with Grace drawing every screen refresh while the bench measures, which measures a Grace that draws more than the one a person runs. Answer: (a). GPUI Grace draws only on a change, so gaps between frames and a frame rate say nothing of stutter. Against rc.9 those rows are judged on their limits only: "better or worse than the last release" has no meaning between a gap and an answer time.
+
+Still open: whether SignPath Foundation has accepted the project.
 
 ## Follow-ups, not P6
 

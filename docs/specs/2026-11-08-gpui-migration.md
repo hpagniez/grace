@@ -154,7 +154,7 @@ The cut-over is one release candidate: its zip holds GPUI `Grace.exe` instead of
 
 1. Every row of the parity list is ported or an `n/a` the owner accepted.
 2. The full e2e suite passes on Windows, three times running, on CI (the owner, 2026-12-12: not on the reference machine; [P6 plan](../plans/2026-12-12-gpui-p6-cut-over.md#what-the-owner-changed-in-the-guide)).
-3. The release benchmark passes against the last Electron release, or misses with an analysis and the owner's `Decision: go` (AGENTS.md).
+3. The release benchmark passes against the last Electron release, or misses with an analysis and the owner's `Decision: go` (AGENTS.md). It conditions the release, not the removal below: it is run once, on the release branch (the owner, 2026-12-12; [P6 plan](../plans/2026-12-12-gpui-p6-cut-over.md#what-the-owner-changed-in-the-guide)).
 4. An update from the last Electron release to a GPUI build, and a rollback to it, work by hand on the reference machine, recorded in the check record. Met by the [P5 exit record](../checks/2026-12-07-gpui-p5-exit.md) and not repeated on the cut-over build (the owner, 2026-12-12: nobody uses the app yet; [P6 plan](../plans/2026-12-12-gpui-p6-cut-over.md#what-the-owner-changed-in-the-guide)).
 5. Narrator reads the main flows (open, run, read a failure, the HTTP list, settings), recorded in the check record.
 
