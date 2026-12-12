@@ -213,6 +213,14 @@ Each was answered by the owner on 2026-12-12, who took the planning session's re
 
 Still open: whether SignPath Foundation has accepted the project.
 
+## Redesigns
+
+Changes from Electron Grace's design or stock GPUI (guide R3.6). Each PR adds its own row.
+
+| Module | Change | Why | Parity kept by |
+|---|---|---|---|
+| `patches` | A third patch to `gpui-pre-windows`, `gpui-pre-windows-clipboard-line-ends.patch`: the Windows clipboard write puts the text as given, where stock 0.3.14 turned every LF into CRLF | Copy as cURL must copy the body byte for byte ([#458](https://github.com/hpagniez/grace/issues/458)); every copy goes through that one write, Grace's seam and GPUI Kit's selection and inputs alike | The patched crate's `test_clipboard`, which reads the raw `CF_UNICODETEXT` back (`test.yml`, `rust`, Windows) |
+
 ## Follow-ups, not P6
 
 Each gets an issue when its slice lands, none blocks the release.

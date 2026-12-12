@@ -170,6 +170,7 @@ describe("pins", () => {
     expect(parseSeries(read("patches/series"))).toEqual([
       "gpui-pre-windows-idle.patch",
       "gpui-pre-windows-a11y-focus.patch",
+      "gpui-pre-windows-clipboard-line-ends.patch",
     ]);
     expect(zedRev(read(`patches/${PATCHED}/Cargo.toml`))).toMatch(/^[0-9a-f]{40}$/);
   });
