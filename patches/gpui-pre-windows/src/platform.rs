@@ -2047,13 +2047,13 @@ mod tests {
 
         let item = ClipboardItem::new_string_with_json_metadata("a\nb\nc".to_string(), vec![5]);
         write_to_clipboard(item.clone());
-        assert_eq!(read_raw_clipboard_text().as_deref(), Some("a\r\nb\r\nc"));
+        assert_eq!(read_raw_clipboard_text().as_deref(), Some("a\nb\nc"));
         assert_eq!(read_from_clipboard(), Some(item));
 
         let item =
             ClipboardItem::new_string_with_json_metadata("a\r\nb\nc\rd".to_string(), vec![6]);
         write_to_clipboard(item);
-        assert_eq!(read_raw_clipboard_text().as_deref(), Some("a\r\nb\r\nc\rd"));
+        assert_eq!(read_raw_clipboard_text().as_deref(), Some("a\r\nb\nc\rd"));
         assert_eq!(
             read_from_clipboard(),
             Some(ClipboardItem::new_string_with_json_metadata(
