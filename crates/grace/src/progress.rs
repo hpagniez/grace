@@ -236,6 +236,8 @@ pub struct Progress {
     /// The run the clock follows, and whether it is paused: a change restarts or stops the clock.
     clock_for: Option<(f64, bool)>,
     clock: Option<Task<()>>,
+    /// The run whose "Finished" the bench's `run_finished` marked.
+    probed: Option<String>,
 }
 
 impl Progress {
@@ -247,6 +249,7 @@ impl Progress {
             ticked: 0,
             clock_for: None,
             clock: None,
+            probed: None,
         };
         me.follow(cx);
         me
@@ -434,7 +437,13 @@ impl Render for Progress {
                     .child(env),
             )
         });
-        let outcome = outcome(&state).map(|o| {
+        let outcome = outcome(&state);
+        // the bench's `run.finishedLag`, in the render that first shows a run's "Finished": no frame of its own
+        if crate::probe::on() && outcome.as_ref().is_some_and(|o| o.text == "Finished") && self.probed != run.run_id {
+            self.probed.clone_from(&run.run_id);
+            crate::probe::mark("run_finished");
+        }
+        let outcome = outcome.map(|o| {
             let mark = icon(o.icon, 16., Theme::color(o.tone.token(cx)));
             let mark = if o.turning && !still {
                 crate::spin::turning(mark, cx).into_any_element()

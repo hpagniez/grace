@@ -517,3 +517,41 @@ mod the_clock {
         );
     }
 }
+
+/// The bench's `run.finishedLag` (P6 plan, slice 1): `run_finished` once per run, when the outcome first shows
+/// "Finished", and only with the probe on.
+mod run_finished_probe {
+    use super::*;
+
+    fn run_twice(cx: &mut TestAppContext) {
+        let (h, _, mut cx) = view(cx, loaded(2));
+        h.update(&mut cx, |s| started(s, 2));
+        h.update(&mut cx, |s| finished(s, RunOutcome::Finished));
+        h.update(&mut cx, |s| result(s, true)); // another draw of the same run
+        h.update(&mut cx, |s| {
+            started(s, 2);
+            s.run.run_id = Some("r2".into());
+        });
+        h.update(&mut cx, |s| finished(s, RunOutcome::Cancelled));
+        h.update(&mut cx, |s| {
+            started(s, 2);
+            s.run.run_id = Some("r3".into());
+        });
+        h.update(&mut cx, |s| finished(s, RunOutcome::Finished));
+    }
+
+    #[gpui::test]
+    fn marks_each_finished_run_once(cx: &mut TestAppContext) {
+        crate::probe::testing::set_on(true);
+        run_twice(cx);
+        assert_eq!(crate::probe::testing::marks(), ["run_finished", "run_finished"]);
+        crate::probe::testing::set_on(false);
+    }
+
+    #[gpui::test]
+    fn marks_nothing_without_grace_probe(cx: &mut TestAppContext) {
+        crate::probe::testing::set_on(false);
+        run_twice(cx);
+        assert!(crate::probe::testing::marks().is_empty());
+    }
+}
