@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use grace_e2e::{App, Node, Role, project};
 use serde_json::json;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 const RUN: Duration = Duration::from_secs(60);
 
@@ -28,6 +30,13 @@ fn check_sent_now(printed: &str) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
     let sent: u128 = printed.parse().unwrap();
     assert!(sent <= now && now - sent < 10_000, "{sent} is not now ({now})");
+}
+
+fn pointer() -> (i32, i32) {
+    let mut p = POINT::default();
+    // SAFETY: the call writes one POINT to the pointer it is given
+    unsafe { GetCursorPos(&mut p) }.unwrap();
+    (p.x, p.y)
 }
 
 fn focused(tree: &Node) -> Option<String> {
@@ -53,7 +62,10 @@ fn a_click_where_locate_finds_run_all_runs_the_tests() {
     let r = &found["Button:Run all"];
     let at = |k: &str| r[k].as_i64().unwrap();
     let (x, y) = (at("x") + at("width") / 2, at("y") + at("height") / 2);
+    let before = pointer();
     check_sent_now(&drive(&["click", &pid, &x.to_string(), &y.to_string()]));
+    // the pointer goes back: left on Run all, it would hover it through the bench's next starts
+    assert_eq!(pointer(), before);
     app.wait_for("the run Finished", RUN, |t| {
         t.all().into_iter().any(|n| n.name == "Finished")
     })

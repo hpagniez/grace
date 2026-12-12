@@ -84,8 +84,8 @@ mod win {
         VK_ESCAPE, VK_F5, VK_F24, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
-        SetCursorPos, SetForegroundWindow, WindowFromPoint,
+        EnumWindows, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
+        IsWindowVisible, SetCursorPos, SetForegroundWindow, WindowFromPoint,
     };
     use windows::core::BOOL;
 
@@ -107,9 +107,17 @@ mod win {
                 if owner(unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) }) != pid {
                     return Err(format!("({x}, {y}) is not on process {pid}'s window"));
                 }
-                // SAFETY: a plain call
+                let mut was = POINT::default();
+                // SAFETY: plain calls; the first writes one POINT to the pointer it is given
+                unsafe { GetCursorPos(&mut was) }.map_err(|e| e.to_string())?;
                 unsafe { SetCursorPos(x, y) }.map_err(|e| e.to_string())?;
-                send(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)])
+                let sent = send(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)]);
+                // the pointer goes back where it was once Windows has taken the click at the point: left on the
+                // control, it would hover it through the measured starts that follow
+                std::thread::sleep(Duration::from_millis(100));
+                // SAFETY: a plain call
+                unsafe { SetCursorPos(was.x, was.y) }.map_err(|e| e.to_string())?;
+                sent
             }
             Command::Key { pid, key } => {
                 let vk = virtual_key(&key).ok_or_else(|| format!("no such key: {key:?}"))?;
