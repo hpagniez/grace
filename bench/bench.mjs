@@ -10,12 +10,13 @@
 // idle CPU and the 10,000-test project, and needs bench/limits.json. A worse number never fails the bench; only a failure
 // to measure does (exit 1). The windows open on the first screen that is not the main one, when there is one.
 // A GPUI build (ADR 0031; no resources/app.asar, or the empty one of ADR 0034) is started without Playwright
-// (gpui.mjs) and takes the size, start, idle and wake-up measures only, its minimised ones in every mode, until its
-// views come (migration guide R7).
-// `--watch`, for GPUI builds, takes the idle measures with the 2,000-test project open and watch mode on, in place of
-// the home screen (docs/specs/2026-11-03-watch-mode.md, Cost).
+// (gpui.mjs), with the 2,000-test project open as Electron Grace is, and read through its probes: the size, start, tree,
+// idle, wake-up and run measures, its minimised ones in every mode (migration guide R7). It is driven by real input from
+// grace-drive, built first with cargo; its Run all is located once per build, on a start that is never measured.
+// `--watch`, for GPUI builds, takes the start and idle measures with watch mode on for that project
+// (docs/specs/2026-11-03-watch-mode.md, Cost).
 // `--limits-from` measures nothing: it turns the rounds of a release-mode bench.json of build B into bench/limits.json.
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -28,10 +29,10 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { writeBigProject } from "../e2e/big-project.ts";
 import { startApp, startTimes } from "./app.mjs";
-import { isGpui, startGpui } from "./gpui.mjs";
+import { checkNoA11y, isGpui, measureRun, startGpui } from "./gpui.mjs";
 import { judge, makeLimits } from "./judge.mjs";
 import { MEASURES, RUN_PHASE } from "./measures.mjs";
 import {
@@ -39,6 +40,7 @@ import {
   finishedLagMs,
   framesDuring,
   instrument,
+  lastTestExit,
   newestEventsFile,
   pageStats,
   scrollTree,
@@ -49,7 +51,6 @@ import { median, order } from "./stats.mjs";
 import {
   folderMB,
   minimise,
-  placeWindow,
   sample,
   screens,
   startSampler,
@@ -79,6 +80,10 @@ const TREE_LOAD_MS = 120_000;
 const RUN_LIMIT_MS = 30 * 60_000;
 /** A run that has not started a minute after the click never will: the build cannot be driven. */
 const RUN_START_MS = 60_000;
+/** The helper that drives GPUI Grace's window (`crates/grace-e2e/src/bin/grace-drive.rs`), built by `buildDrive`. */
+const DRIVE = path.resolve(import.meta.dirname, "..", "target", "release", "grace-drive.exe");
+/** How long a locate start may wait for its accessibility client to show: GPUI redraws the window when one connects. */
+const A11Y_SHOWN_MS = 10_000;
 
 const NODE = "[data-testid=tree-node]";
 const TEST_ROWS = `${NODE}[data-kind=scenario], ${NODE}[data-kind=row]`;
@@ -187,25 +192,110 @@ async function launch(
 }
 
 /**
- * Starts a GPUI build, then puts its window where the bench puts Electron Grace's: GPUI Grace cannot be told where to
- * open before it remembers its window (phase P2). A window that cannot be moved stays where it opened, and says so.
- * @returns {Promise<App & { paintMs: number }>}
+ * Starts a GPUI build on `project`, its window where the bench puts Electron Grace's, and waits for its tests tree.
+ * @returns {Promise<Awaited<ReturnType<typeof startGpui>>>}
  */
 async function launchGpui(
   /** @type {string} */ exe,
-  /** @type {{ dataDir?: string, watch?: string }} */ opts,
+  /** @type {{ project: string, dataDir?: string, watch?: boolean }} */ opts,
 ) {
   /** @type {number | undefined} */
   let pid;
   try {
-    const app = await startGpui(exe, { ...opts, onSpawn: (p) => starting.add((pid = p)) });
+    const app = await startGpui(exe, {
+      ...opts,
+      at: windowAt,
+      onSpawn: (p) => starting.add((pid = p)),
+    });
     live.add(app);
-    await placeWindow(app.pid, { ...windowAt, width: 1400, height: 900 }).catch((e) =>
-      log(`the window stays where it opened: ${e.message}`),
-    );
     return app;
   } finally {
     if (pid !== undefined) starting.delete(pid);
+  }
+}
+
+/** Builds `grace-drive` in release, as GPUI Grace is; fails when it is still missing. */
+function buildDrive() {
+  log("building grace-drive");
+  execFileSync(
+    "cargo",
+    ["build", "--release", "--locked", "-p", "grace-e2e", "--bin", "grace-drive"],
+    {
+      stdio: ["ignore", "inherit", "inherit"],
+    },
+  );
+  if (!existsSync(DRIVE)) throw new Error(`${DRIVE} is missing after cargo build`);
+}
+
+/** Runs `grace-drive` with `args` and gives what it printed; rejects with what it said when it fails. */
+const drive = (/** @type {string[]} */ args) =>
+  promisify(execFile)(DRIVE, args, { encoding: "utf8", windowsHide: true, timeout: 180_000 }).then(
+    ({ stdout }) => stdout.trim(),
+    (e) => {
+      throw new Error(`grace-drive ${args[0]} failed: ${(e.stderr || e.message).trim()}`);
+    },
+  );
+
+/** Where `locate` found Run all, by build. */
+const located = new Map();
+
+/**
+ * Where Run all is on `exe`'s window: read once per build through UI Automation, on a start of its own on the 2,000-test
+ * project that is never measured, with the window where every measured start puts it. That start must print
+ * `a11y_active`: it proves the probe that fails a measured round is there and works.
+ * @returns {Promise<{ x: number, y: number }>}
+ */
+async function locateRunAll(/** @type {string} */ exe, /** @type {string} */ project) {
+  const known = located.get(exe);
+  if (known) return known;
+  const app = await launchGpui(exe, { project, dataDir: freshDir() });
+  try {
+    const r = JSON.parse(await drive(["locate", String(app.pid), "Button:Run all"]))[
+      "Button:Run all"
+    ];
+    await app.probes.waitFor("a11y_active", A11Y_SHOWN_MS).catch(() => {
+      throw new Error(
+        "the locate start, read through UI Automation, printed no a11y_active: the bench cannot tell a measured round with an accessibility client",
+      );
+    });
+    const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    log(`Run all is at ${Math.round(at.x)}, ${Math.round(at.y)}`);
+    located.set(exe, at);
+    return at;
+  } finally {
+    await halt(app);
+  }
+}
+
+/**
+ * The Run group on one project for a GPUI build: a start of its own with the tree shown, then Run all through a real
+ * click with the sampler on (`gpui.mjs` `measureRun`). `tag` suffixes every id (`@10k`).
+ * @param {string} exe
+ * @param {Project} project
+ * @param {string} tag
+ * @param {{ x: number, y: number }} runAll
+ * @returns {Promise<Values>}
+ */
+async function interactiveGpui(exe, { dir }, tag, runAll) {
+  const app = await launchGpui(exe, { project: dir, dataDir: freshDir() });
+  try {
+    const got = await measureRun(app, {
+      runAll,
+      startSampler: (pid) => {
+        const sampler = startSampler(pid);
+        live.add(sampler);
+        const stop = () => sampler.stop().finally(() => live.delete(sampler));
+        return { ready: sampler.ready, stop };
+      },
+      drive,
+      eventsFile: () => newestEventsFile(app.dataDir, dir),
+      lastExit: lastTestExit,
+      alive: isAlive,
+      limitMs: RUN_LIMIT_MS,
+    });
+    return Object.fromEntries(Object.entries(got).map(([id, v]) => [id + tag, v]));
+  } finally {
+    await halt(app);
   }
 }
 
@@ -220,18 +310,23 @@ async function halt(/** @type {App} */ app, /** @type {{ keepData?: boolean }} *
   );
 }
 
-/** One start on `dataDir` (a fresh folder when not given): paint and tree times, null when the build shows no tree. */
+/**
+ * One start on `dataDir` (a fresh folder when not given): paint and tree times, null when the build shows no tree. A GPUI
+ * build with `watch` is started with watch mode on, and stopped once it is.
+ */
 async function starts(
   /** @type {string} */ exe,
   /** @type {string} */ project,
   dataDir = freshDir(),
   gpui = false,
+  watch = false,
 ) {
   if (gpui) {
-    // its first frame is the probe's; it has no tree yet
-    const app = await launchGpui(exe, { dataDir });
+    // its first frame and its tree are the probes'
+    const app = await launchGpui(exe, { project, dataDir, watch });
     await halt(app, { keepData: true });
-    return { dataDir: app.dataDir, paintMs: app.paintMs, treeMs: null };
+    checkNoA11y(app);
+    return { dataDir: app.dataDir, paintMs: app.paintMs, treeMs: app.treeMs };
   }
   const app = await launch(exe, { project, dataDir, cdp: true });
   try {
@@ -250,8 +345,8 @@ const cpu = (/** @type {Awaited<ReturnType<typeof sample>>} */ s) => s.app.cpuMs
 
 /**
  * Idle on `dataDir` with no CDP: memory after 20 s, then the CPU over 60 s shown and, in release mode or for a GPUI
- * build, minimised, with the wake-ups of the tree's threads over that minute (ADR 0031). With `watch`, a GPUI build has
- * `project` open with watch mode on, and the 20 s start once it is.
+ * build, minimised, with the wake-ups of the tree's threads over that minute (ADR 0031). A GPUI build's 20 s start once
+ * its tree shows, Electron Grace's at the spawn; with `watch`, once watch mode is on too.
  */
 async function idle(
   /** @type {string} */ exe,
@@ -262,7 +357,7 @@ async function idle(
   watch = false,
 ) {
   const app = gpui
-    ? await launchGpui(exe, { dataDir, watch: watch ? project : undefined })
+    ? await launchGpui(exe, { project, dataDir, watch })
     : await launch(exe, { project, dataDir, cdp: false });
   try {
     await sleep(SETTLE_MS);
@@ -289,6 +384,7 @@ async function idle(
       out["idle.wakeups.minimised"] = woke.own;
       out["idle.wakeups.gpu"] = woke.gpu;
     }
+    if ("probes" in app) checkNoA11y(/** @type {Awaited<ReturnType<typeof startGpui>>} */ (app));
     return out;
   } finally {
     await halt(app);
@@ -526,20 +622,28 @@ async function measureRound(exe, { small, large }, release, gpui = false, watch 
   /** @type {string | undefined} */
   let dataDir;
   try {
-    const fresh = await starts(exe, small.dir, undefined, gpui);
+    const fresh = await starts(exe, small.dir, undefined, gpui, watch);
     dataDir = fresh.dataDir;
     if (release) {
       values["start.paint.fresh"] = fresh.paintMs;
       values["start.tree.fresh"] = fresh.treeMs;
     }
-    const reused = await starts(exe, small.dir, dataDir, gpui);
+    const reused = await starts(exe, small.dir, dataDir, gpui, watch);
     values["start.paint.reused"] = reused.paintMs;
     values["start.tree.reused"] = reused.treeMs;
     Object.assign(values, await idle(exe, small.dir, dataDir, release, gpui, watch));
   } finally {
     if (dataDir) rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
-  if (gpui) return values; // no tree to drive yet: the run, smooth and page measures come with the views (P2)
+  if (gpui) {
+    // the run measures only: the smooth ones come with the frame probe (P6 plan, slice 3), and the page ones are
+    // Electron Grace's. With watch mode on, the start and idle ones only
+    if (watch) return values;
+    const runAll = await locateRunAll(exe, small.dir);
+    Object.assign(values, await interactiveGpui(exe, small, "", runAll));
+    if (large) Object.assign(values, await interactiveGpui(exe, large, "@10k", runAll));
+    return values;
+  }
   Object.assign(values, await interactive(exe, small, ""));
   if (large) Object.assign(values, await interactive(exe, large, "@10k"));
   return values;
@@ -615,6 +719,7 @@ async function main() {
   if (watch && Object.values(builds).some((build) => build && !isGpui(build.exe)))
     return usage("--watch is for GPUI builds");
   const outDir = path.resolve(String(args.out ?? "bench-out"));
+  if (!watch && Object.values(builds).some((build) => build && isGpui(build.exe))) buildDrive();
 
   const spot = await screens().then(windowSpot, (e) => {
     log(`could not read the screens, so the windows open on the main one: ${e.message}`);
@@ -664,7 +769,7 @@ async function main() {
     );
     const started = Date.now();
     const gpui = isGpui(builds[key].exe);
-    if (gpui) log(`build ${key} is GPUI Grace: size, start, idle and wake-ups only`);
+    if (gpui) log(`build ${key} is GPUI Grace: no smooth or page measures yet`);
     const values = {
       ...sizes[key],
       ...(await measureRound(builds[key].exe, projects, release, gpui, watch)),

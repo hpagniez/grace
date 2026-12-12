@@ -41,6 +41,7 @@ use grace_core::state::AppState;
 use crate::app::Grace;
 use crate::assets::Icon;
 use crate::elements::{ButtonKind, ButtonSize, MarkStatus, button, icon, status_mark};
+use crate::probe;
 use crate::theme::{METRICS, Theme};
 use crate::tooltip::{Side, cut, tooltip};
 
@@ -102,6 +103,8 @@ pub struct Tree {
     /// The selected row scrolls into view once the rows are built (VL-20, a pause, a reveal).
     reveal_selected: bool,
     menu: Option<RowMenu>,
+    /// The bench's `tree_shown` is marked: once a start.
+    probed: bool,
     _observe: Subscription,
 }
 
@@ -132,6 +135,7 @@ impl Tree {
             seen_pause: (None, 0),
             seen_filter: None,
             dotted: HashSet::new(),
+            probed: false,
             dotted_from: (0, Vec::new()),
             reveal_selected: false,
             menu: None,
@@ -661,6 +665,11 @@ impl Render for Tree {
             );
         }
 
+        // the bench's `start.tree.*`, in the render that first draws the rows: the probe asks for no frame of its own
+        if probe::on() && !self.probed {
+            self.probed = true;
+            probe::mark("tree_shown");
+        }
         let focused = self.focus.is_focused(window);
         let focus_key = self.focus_index(&state).map(|i| self.keys[i].clone());
         let count = self.rows.len();

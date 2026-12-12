@@ -164,8 +164,8 @@ jobs:
   gpui-idle:
     if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: windows-latest
-    # two benches, each waiting for a quiet machine up to 5 minutes a round
-    timeout-minutes: 90
+    # two benches, each waiting for a quiet machine up to 5 minutes a round, the first with Run all in each round
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -209,8 +209,8 @@ jobs:
               console.log(`::error::GPUI Grace woke ${w} times a second while minimised, over 5: is the idle patch (patches/series) still working?`);
               process.exit(1);
             }'
-      # the step above idles on the home screen; this one with the bench's 2,000-test project open and watch mode on
-      # (docs/specs/2026-11-03-watch-mode.md, Cost)
+      # the step above idles with the bench's 2,000-test project open, as Electron Grace does; this one with watch mode on
+      # for it too (docs/specs/2026-11-03-watch-mode.md, Cost)
       - name: minimised wake-ups, watch mode on
         run: |
           npm run bench:gpui -- --watch --out bench-out-watch
