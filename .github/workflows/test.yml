@@ -161,8 +161,8 @@ jobs:
   gpui-idle:
     if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: windows-latest
-    # two benches, each waiting for a quiet machine up to 5 minutes a round
-    timeout-minutes: 90
+    # two benches, each waiting for a quiet machine up to 5 minutes a round, the first with Run all in each round
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
