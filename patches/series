@@ -2,3 +2,4 @@
 # scripts/bump-cargo.mjs read this list.
 gpui-pre-windows-idle.patch
 gpui-pre-windows-a11y-focus.patch
+gpui-pre-windows-clipboard-line-ends.patch

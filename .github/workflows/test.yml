@@ -147,6 +147,9 @@ jobs:
           echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # the patched GPUI crate is not a workspace member: its own tests check the patches, the clipboard's on Windows
+      - if: ${{ runner.os == 'Windows' }}
+        run: cargo test -p gpui-pre-windows --locked
       # GPUI Grace's e2e tests through the accessibility tree (guide R6.5, ADR 0017): AT-SPI under Xvfb on Linux for
       # every PR; UI Automation on Windows only for PRs into main and runs by hand, as the Playwright e2e
       - if: ${{ runner.os == 'Linux' }}
