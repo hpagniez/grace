@@ -18,6 +18,11 @@ use crate::{Driver, Key, Node, Rect, Result, Role, States};
 
 /// A whole read of Grace's window takes well under a second.
 const READ_LIMIT: Duration = Duration::from_secs(10);
+/// Two reads of an element's place this far apart that agree mean it has stopped moving: GPUI draws a moving
+/// element's next place each frame, far more often than this.
+const REST: Duration = Duration::from_millis(100);
+/// An element still moving after this long is not coming to rest.
+const MOVING_LIMIT: Duration = Duration::from_secs(5);
 
 /// Ends at a time: a thread wakes it, since `futures-lite` brings no timer. Dropping it ends the thread at once.
 struct At {
@@ -192,6 +197,72 @@ impl AtspiDriver {
 }
 
 impl AtspiDriver {
+    /// The node the read `node` came from, found again by its path; an error if the path now leads to another.
+    async fn locate(&self, node: &Node) -> Result<AccessibleProxy<'_>> {
+        let mut at = self.window().await?;
+        for &i in &node.path {
+            let p = self.proxy(&at).await?;
+            at = p.get_child_at_index(i as i32).await.map_err(err)?;
+        }
+        let p = self.proxy(&at).await?;
+        // the tree may have changed since the read, and the path then leads to another element
+        node.check_found(&role(p.get_role().await.map_err(err)?), &p.name().await.map_err(err)?)?;
+        Ok(p)
+    }
+
+    /// Where `p` is now, in the window's coordinates; `None` for an element with no place.
+    async fn extents(&self, p: &AccessibleProxy<'_>) -> Result<Option<Rect>> {
+        if !p.get_interfaces().await.map_err(err)?.contains(Interface::Component) {
+            return Ok(None);
+        }
+        let (x, y, width, height) = ComponentProxy::builder(self.conn.connection())
+            .destination(p.inner().destination().to_owned())
+            .map_err(err)?
+            .path(p.inner().path().to_owned())
+            .map_err(err)?
+            .build()
+            .await
+            .map_err(err)?
+            .get_extents(CoordType::Window)
+            .await
+            .map_err(err)?;
+        Ok(Some(Rect { x, y, width, height }))
+    }
+
+    /// Where `node` is once it has stopped moving: two reads `REST` apart agree. A GPUI Kit dialog slides down into
+    /// place over 250 ms as it opens, and the tree follows it: a place read during the slide is above where the
+    /// element ends, and a click sent there missed the install dialog's radio (#461).
+    // shortcut: a frame that stalls longer than `REST` mid-move reads as rest; the slide's eased end moves a few px
+    // in its last 100 ms, well within a control, so sample the frame cadence if a click still misses
+    fn place_at_rest(&self, node: &Node) -> Result<Rect> {
+        let place = || {
+            cut(READ_LIMIT, async {
+                let p = self.locate(node).await?;
+                self.extents(&p)
+                    .await?
+                    .ok_or_else(|| format!("{:?} {:?} has no place in the window", node.role, node.name))
+            })
+        };
+        let start = Instant::now();
+        let mut last = place()?;
+        loop {
+            std::thread::sleep(REST);
+            let now = place()?;
+            if now == last {
+                return Ok(now);
+            }
+            if start.elapsed() > MOVING_LIMIT {
+                return Err(format!(
+                    "{:?} {:?} was still moving after {} ms, last at {now:?}",
+                    node.role,
+                    node.name,
+                    MOVING_LIMIT.as_millis()
+                ));
+            }
+            last = now;
+        }
+    }
+
     /// The app's X window, by its process.
     fn x_window(&self) -> Result<String> {
         let found = std::process::Command::new("xdotool")
@@ -239,27 +310,9 @@ impl Driver for AtspiDriver {
 
     fn press(&self, node: &Node) -> Result<()> {
         block_on(async {
-            let mut at = self.window().await?;
-            for &i in &node.path {
-                let p = self.proxy(&at).await?;
-                at = p.get_child_at_index(i as i32).await.map_err(err)?;
-            }
-            let p = self.proxy(&at).await?;
-            // the tree may have changed since the read, and the path then leads to another element
-            node.check_found(&role(p.get_role().await.map_err(err)?), &p.name().await.map_err(err)?)?;
-            if p.get_interfaces().await.map_err(err)?.contains(Interface::Component) {
-                let (x, y, width, height) = ComponentProxy::builder(self.conn.connection())
-                    .destination(p.inner().destination().to_owned())
-                    .map_err(err)?
-                    .path(p.inner().path().to_owned())
-                    .map_err(err)?
-                    .build()
-                    .await
-                    .map_err(err)?
-                    .get_extents(CoordType::Window)
-                    .await
-                    .map_err(err)?;
-                node.check_in_window(Rect { x, y, width, height }, self.window_size()?)?;
+            let p = self.locate(node).await?;
+            if let Some(at) = self.extents(&p).await? {
+                node.check_in_window(at, self.window_size()?)?;
             }
             let action = ActionProxy::builder(self.conn.connection())
                 .destination(p.inner().destination().to_owned())
@@ -279,10 +332,7 @@ impl Driver for AtspiDriver {
     /// Through `xdotool`, on the X display the app is on: AT-SPI has no pointer of its own. The node's place is
     /// read in the window's coordinates, since the app cannot know where an X window without a window manager is.
     fn hover(&self, node: &Node) -> Result<()> {
-        let (x, y) = node
-            .rect
-            .ok_or_else(|| format!("{:?} {:?} has no place in the window", node.role, node.name))?
-            .centre();
+        let (x, y) = self.place_at_rest(node)?.centre();
         let window = self.x_window()?;
         xdotool(&["mousemove", "--window", &window, &x.to_string(), &y.to_string()])
     }
