@@ -310,16 +310,20 @@ async function halt(/** @type {App} */ app, /** @type {{ keepData?: boolean }} *
   );
 }
 
-/** One start on `dataDir` (a fresh folder when not given): paint and tree times, null when the build shows no tree. */
+/**
+ * One start on `dataDir` (a fresh folder when not given): paint and tree times, null when the build shows no tree. A GPUI
+ * build with `watch` is started with watch mode on, and stopped once it is.
+ */
 async function starts(
   /** @type {string} */ exe,
   /** @type {string} */ project,
   dataDir = freshDir(),
   gpui = false,
+  watch = false,
 ) {
   if (gpui) {
     // its first frame and its tree are the probes'
-    const app = await launchGpui(exe, { project, dataDir });
+    const app = await launchGpui(exe, { project, dataDir, watch });
     await halt(app, { keepData: true });
     checkNoA11y(app);
     return { dataDir: app.dataDir, paintMs: app.paintMs, treeMs: app.treeMs };
@@ -618,13 +622,13 @@ async function measureRound(exe, { small, large }, release, gpui = false, watch 
   /** @type {string | undefined} */
   let dataDir;
   try {
-    const fresh = await starts(exe, small.dir, undefined, gpui);
+    const fresh = await starts(exe, small.dir, undefined, gpui, watch);
     dataDir = fresh.dataDir;
     if (release) {
       values["start.paint.fresh"] = fresh.paintMs;
       values["start.tree.fresh"] = fresh.treeMs;
     }
-    const reused = await starts(exe, small.dir, dataDir, gpui);
+    const reused = await starts(exe, small.dir, dataDir, gpui, watch);
     values["start.paint.reused"] = reused.paintMs;
     values["start.tree.reused"] = reused.treeMs;
     Object.assign(values, await idle(exe, small.dir, dataDir, release, gpui, watch));
