@@ -361,11 +361,11 @@ Feature: Port Grace to Rust and GPUI
 
   Scenario: Update from the last Electron release
     Given the last Electron release installed with settings and run history
-    When it updates to the cut-over release
+    When it updates to a GPUI build, as the P5 exit record did
     Then GPUI Grace starts, reports the update as done, and shows the same settings and run history
 
   Scenario: Roll back to the last Electron release
-    Given the cut-over release installed
+    Given that GPUI build installed
     When the person rolls back to the last Electron release
     Then Electron Grace starts with the data saved for it
 
