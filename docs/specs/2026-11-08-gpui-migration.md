@@ -153,12 +153,12 @@ Three levels, each replacing one of today's:
 The cut-over is one release candidate: its zip holds GPUI `Grace.exe` instead of Electron's. It happens when all of these hold:
 
 1. Every row of the parity list is ported or an `n/a` the owner accepted.
-2. The full e2e suite passes on Windows, three times running, on CI and on the reference machine.
-3. The release benchmark passes against the last Electron release, or misses with an analysis and the owner's `Decision: go` (AGENTS.md).
-4. An update from the last Electron release to the cut-over build, and a rollback to it, work by hand on the reference machine, recorded in the check record.
+2. The full e2e suite passes on Windows, three times running, on CI (the owner, 2026-12-12: not on the reference machine; [P6 plan](../plans/2026-12-12-gpui-p6-cut-over.md#what-the-owner-changed-in-the-guide)).
+3. The release benchmark passes against the last Electron release, or misses with an analysis and the owner's `Decision: go` (AGENTS.md). It conditions the release, not the removal below: it is run once, on the release branch (the owner, 2026-12-12; [P6 plan](../plans/2026-12-12-gpui-p6-cut-over.md#what-the-owner-changed-in-the-guide)).
+4. An update from the last Electron release to a GPUI build, and a rollback to it, work by hand on the reference machine, recorded in the check record. Met by the [P5 exit record](../checks/2026-12-07-gpui-p5-exit.md) and not repeated on the cut-over build (the owner, 2026-12-12: nobody uses the app yet; [P6 plan](../plans/2026-12-12-gpui-p6-cut-over.md#what-the-owner-changed-in-the-guide)).
 5. Narrator reads the main flows (open, run, read a failure, the HTTP list, settings), recorded in the check record.
 
-Then, on the release branch: the Electron sources, `forge.config.mts`, the Electron, Solid, Vite, Tailwind, Vitest and Playwright dependencies and the Playwright `e2e/` go; AGENTS.md's Commands, Stack, "Solid 2 rules" and UI conventions sections are rewritten for Rust and GPUI ("GPUI rules", with the traps the prototype found); README's build-from-source and badges change. ADR 0001, 0004 and 0005 stay as they are, superseded by ADR 0031.
+Then, on `develop`, one PR at a time before the release branch is cut (the owner, 2026-12-12: a PR into a release branch gets no CI; [P6 plan](../plans/2026-12-12-gpui-p6-cut-over.md#what-the-owner-changed-in-the-guide)): the Electron sources, `forge.config.mts`, the Electron, Solid, Vite and Tailwind dependencies and the Playwright `e2e/` go; Vitest stays for the bench's and the scripts' tests, and `@playwright/test` until the bench no longer measures an Electron release; AGENTS.md's Commands, Stack, "Solid 2 rules" and UI conventions sections are rewritten for Rust and GPUI ("GPUI rules", with the traps the prototype found); README's build-from-source and badges change. ADR 0001, 0004 and 0005 stay as they are, superseded by ADR 0031.
 
 ## Feature map
 
@@ -361,11 +361,11 @@ Feature: Port Grace to Rust and GPUI
 
   Scenario: Update from the last Electron release
     Given the last Electron release installed with settings and run history
-    When it updates to the cut-over release
+    When it updates to a GPUI build, as the P5 exit record did
     Then GPUI Grace starts, reports the update as done, and shows the same settings and run history
 
   Scenario: Roll back to the last Electron release
-    Given the cut-over release installed
+    Given that GPUI build installed
     When the person rolls back to the last Electron release
     Then Electron Grace starts with the data saved for it
 
