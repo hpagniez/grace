@@ -1,6 +1,6 @@
 //! `src/main/mask.ts`: masks the values of secret run properties in what a run reports, so a secret never reaches the
 //! window, the history or the console. Every spelling of a secret that can show up in text is masked: as typed,
-//! URL-encoded, JSON-escaped and XML-escaped.
+//! URL-encoded, JSON-escaped (as JavaScript does, and as Karate's two writers do) and XML-escaped.
 //!
 //! The TypeScript walks any `AppEvent` as untyped JSON, at any depth, and masks every string except the fields in
 //! `EXACT`; a field a future event gains is masked without anyone listing it. Here an event is typed, so the walk is
@@ -50,6 +50,33 @@ fn json_escape(value: &str) -> String {
         .to_string()
 }
 
+/// The text as Karate writes it inside a JSON string, measured on the vendored Karate 2.1.4 for every character
+/// (#293). Its two writers both escape `"`, `\`, `\b \t \n \f \r`, the other characters to U+001F and those from
+/// U+007F to U+009F as upper-case `\uXXXX`, and leave `/` and the rest as they are. The compact one (a `json` variable
+/// in the debugger, `print`, a failed `match`) escapes U+2000 to U+20FF too (`€` among them); the pretty one
+/// (`karate.log`, an HTTP call's bodies) only U+2028 and U+2029. A property value is printable ASCII today
+/// (`property_value_error`), for which both are `json_escape`: they differ only for values Grace refuses to save.
+fn karate_json_escape(value: &str, compact: bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}' => {
+                out.push_str(&format!("\\u{:04X}", u32::from(c)));
+            }
+            '\u{2000}'..='\u{20ff}' if compact => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// The text as a debugger `xml` variable shows it.
 fn xml_escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -66,17 +93,20 @@ fn xml_escape(value: &str) -> String {
     out
 }
 
-/// Every spelling of a secret that can show up in text: as typed, URL-encoded and JSON-escaped (and XML-escaped), without
-/// duplicates, in that order. An empty value has none, since it would match everywhere.
+/// Every spelling of a secret that can show up in text: as typed, URL-encoded, JSON-escaped (as JavaScript and as
+/// Karate's two writers do) and XML-escaped, without duplicates, in that order. An empty value has none, since it
+/// would match everywhere.
 pub fn secret_forms(value: &str) -> Vec<String> {
     if value.is_empty() {
         return vec![];
     }
-    let mut forms: Vec<String> = Vec::with_capacity(4);
+    let mut forms: Vec<String> = Vec::with_capacity(6);
     for form in [
         value.to_string(),
         encode_uri_component(value),
         json_escape(value),
+        karate_json_escape(value, true),
+        karate_json_escape(value, false),
         xml_escape(value),
     ] {
         if !forms.contains(&form) {
@@ -597,6 +627,41 @@ mod tests {
             );
             assert_eq!(secret_forms("é\n").len(), 3);
         }
+
+        // #293: Karate's two writers, against what the vendored Karate 2.1.4 wrote for every character from U+0000 to
+        // U+FFFF and an emoji; the ends of each escaped range are here, with the characters on either side.
+        #[test]
+        fn escapes_as_karate_does() {
+            let text = "~\u{7f}\u{9f}\u{a0}\u{1fff}\u{2000}\u{20ac}\u{20ff}\u{2100}\u{2027}\u{2028}\u{2029}\u{202a}\
+                        \u{0}\u{7}\u{b}\u{e}\u{1f} /\"\\\n\t\u{8}\u{c}\ré😀";
+            assert_eq!(
+                karate_json_escape(text, true),
+                "~\\u007F\\u009F\u{a0}\u{1fff}\\u2000\\u20AC\\u20FF\u{2100}\\u2027\\u2028\\u2029\\u202A\
+                 \\u0000\\u0007\\u000B\\u000E\\u001F /\\\"\\\\\\n\\t\\b\\f\\ré😀"
+            );
+            assert_eq!(
+                karate_json_escape(text, false),
+                "~\\u007F\\u009F\u{a0}\u{1fff}\u{2000}\u{20ac}\u{20ff}\u{2100}\u{2027}\\u2028\\u2029\u{202a}\
+                 \\u0000\\u0007\\u000B\\u000E\\u001F /\\\"\\\\\\n\\t\\b\\f\\ré😀"
+            );
+        }
+
+        // Grace saves only printable ASCII values (`property_value_error`): for those Karate's forms are JavaScript's
+        #[test]
+        fn karate_escapes_printable_ascii_as_javascript_does() {
+            for c in ' '..='~' {
+                let value = format!("a{c}b");
+                assert_eq!(karate_json_escape(&value, true), json_escape(&value), "{c:?}");
+                assert_eq!(karate_json_escape(&value, false), json_escape(&value), "{c:?}");
+            }
+        }
+
+        #[test]
+        fn lists_the_forms_karate_writes_inside_json() {
+            let forms = secret_forms("a\u{b}€\u{2028}");
+            assert!(forms.contains(&"a\\u000B\\u20AC\\u2028".to_string()));
+            assert!(forms.contains(&"a\\u000B€\\u2028".to_string()));
+        }
     }
 
     mod mask_cut_end {
@@ -622,6 +687,185 @@ mod tests {
             assert_eq!(mask_cut_end("ü caf", &["café"]), "ü ****");
             assert_eq!(mask_cut_end("é😀", &["😀x"]), "é****");
             assert_eq!(mask_cut_end("é😀x", &["😀xy"]), "é****");
+        }
+
+        // #293: a value cut inside the escape Karate writes for `€` in a `json` variable
+        #[test]
+        fn masks_an_end_cut_inside_a_karate_escape() {
+            assert_eq!(mask_cut_end(r#"{"t":"a\u20"#, &["a€b"]), r#"{"t":"****"#);
+        }
+    }
+
+    // #293: a secret of each kind of character, as the vendored Karate 2.1.4 wrote it (recorded by hand from its
+    // output): in a `json` variable the debugger sends, which `print` and a failed `match` write alike, and in a
+    // body `karate.log` writes, which an HTTP call's request and response are written as.
+    mod karate_json {
+        use super::*;
+
+        const SECRETS: [&str; 15] = [
+            "S\u{b}E",
+            "S\u{1f}E",
+            "S\u{7f}E",
+            "S\u{80}E",
+            "S\u{9f}E",
+            "S\u{2028}E",
+            "S\u{2029}E",
+            "S\u{20ac}E",
+            "S\nE",
+            "S\tE",
+            "S\"E",
+            "S\\E",
+            "S\u{0}E",
+            "S😀E",
+            "SéE",
+        ];
+        const COMPACT: [&str; 15] = [
+            r"S\u000BE",
+            r"S\u001FE",
+            r"S\u007FE",
+            r"S\u0080E",
+            r"S\u009FE",
+            r"S\u2028E",
+            r"S\u2029E",
+            r"S\u20ACE",
+            r"S\nE",
+            r"S\tE",
+            r#"S\"E"#,
+            r"S\\E",
+            r"S\u0000E",
+            "S😀E",
+            "SéE",
+        ];
+        const PRETTY: [&str; 15] = [
+            r"S\u000BE",
+            r"S\u001FE",
+            r"S\u007FE",
+            r"S\u0080E",
+            r"S\u009FE",
+            r"S\u2028E",
+            r"S\u2029E",
+            "S€E",
+            r"S\nE",
+            r"S\tE",
+            r#"S\"E"#,
+            r"S\\E",
+            r"S\u0000E",
+            "S😀E",
+            "SéE",
+        ];
+
+        fn quoted(items: &[&str]) -> Vec<String> {
+            items.iter().map(|i| format!("\"{i}\"")).collect()
+        }
+
+        /// `{"list":[...]}`, as `Json.stringifyStrict` writes it.
+        fn compact() -> String {
+            format!("{{\"list\":[{}]}}", quoted(&COMPACT).join(","))
+        }
+
+        /// The same, as `karate.log` and an HTTP call write it.
+        fn pretty() -> String {
+            let items: Vec<String> = quoted(&PRETTY).iter().map(|i| format!("    {i}")).collect();
+            format!("{{\n  \"list\": [\n{}\n  ]\n}}", items.join(",\n"))
+        }
+
+        /// Every value of the list is `****`, whole: no raw secret, no escaped form, no prefix of one is left.
+        #[track_caller]
+        fn all_masked(masked: &str) {
+            let list: Value = serde_json::from_str(masked).unwrap_or_else(|e| panic!("{e}: {masked}"));
+            let list = list["list"].as_array().unwrap();
+            assert_eq!(list.len(), SECRETS.len());
+            assert!(list.iter().all(|v| v == MASK), "{masked}");
+            for (secret, forms) in SECRETS.iter().zip(COMPACT.iter().zip(PRETTY)) {
+                for form in [*secret, forms.0, forms.1, json_escape(secret).as_str()] {
+                    assert!(!masked.contains(form), "{masked}");
+                }
+            }
+        }
+
+        #[test]
+        fn masks_a_json_variable() {
+            let mut event = AppEvent::DebugPaused {
+                paused: Paused {
+                    vars: vec![DebugVar {
+                        name: "body".into(),
+                        kind: VarKind::Json,
+                        value: compact(),
+                        cut: None,
+                        type_name: None,
+                    }],
+                    key: None,
+                    file: "x.feature".into(),
+                    line: 1,
+                    depth: 0,
+                    prefix: "*".into(),
+                    keyword: "print".into(),
+                    text: "body".into(),
+                },
+            };
+            Masker::new(&SECRETS).mask_event(&mut event);
+            let AppEvent::DebugPaused { paused } = event else {
+                unreachable!()
+            };
+            all_masked(&paused.vars[0].value);
+        }
+
+        #[test]
+        fn masks_a_logged_body() {
+            let mask = Masker::new(&SECRETS);
+            all_masked(&mask.mask(&compact()));
+            all_masked(&mask.mask(&pretty()));
+        }
+
+        #[test]
+        fn masks_a_calls_bodies() {
+            let call = HttpCall {
+                method: "POST".into(),
+                url: Some("http://localhost:1/echo".into()),
+                request_headers: vec![],
+                request_body: Some(pretty()),
+                status: Some(200),
+                response_headers: vec![],
+                response_body: Some(pretty()),
+                millis: Some(3.0),
+                error: None,
+                via: None,
+                start_time: 1.0,
+                attempt: None,
+            };
+            let mut event = AppEvent::Calls {
+                key: "s:a#1".into(),
+                calls: vec![call],
+            };
+            Masker::new(&SECRETS).mask_event(&mut event);
+            let AppEvent::Calls { calls, .. } = event else {
+                unreachable!()
+            };
+            all_masked(calls[0].request_body.as_deref().unwrap());
+            all_masked(calls[0].response_body.as_deref().unwrap());
+        }
+
+        // a failed `match` writes the compact form before Karate's reason: the reason moves by the escape's length
+        #[test]
+        fn moves_reason_at_past_an_escaped_secret() {
+            let error = "match failed: EQUALS\n  {\"t\":\"a\\u20ACb\"}\n  boom";
+            let at = error.find("boom").unwrap();
+            let mut event = AppEvent::Scenarios {
+                updates: vec![ScenarioUpdate {
+                    reason_at: Some(at),
+                    ..update(error)
+                }],
+            };
+            Masker::new(&["a€b"]).mask_event(&mut event);
+            let AppEvent::Scenarios { updates } = event else {
+                unreachable!()
+            };
+            assert_eq!(
+                updates[0].error.as_deref(),
+                Some("match failed: EQUALS\n  {\"t\":\"****\"}\n  boom")
+            );
+            // `a\u20ACb` is 8 units, `****` 4
+            assert_eq!(updates[0].reason_at, Some(at - 4));
         }
     }
 
