@@ -421,6 +421,10 @@ impl App {
         })
     }
 
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Ends this Grace, keeping its data folder, and starts another on it with `env`: Electron's restart.
     pub fn relaunch(mut self, env: &[(&str, &str)]) -> Result<App> {
         self.keep = true;
@@ -848,18 +852,19 @@ fn unique() -> u128 {
         .unwrap_or_default()
 }
 
+/// The accessibility driver of the process `pid`'s window (`grace-drive locate` reads through it).
 #[cfg(target_os = "linux")]
-fn driver_for(pid: u32) -> Result<Box<dyn Driver>> {
+pub fn driver_for(pid: u32) -> Result<Box<dyn Driver>> {
     Ok(Box::new(atspi_driver::AtspiDriver::new(pid)?))
 }
 
 #[cfg(windows)]
-fn driver_for(pid: u32) -> Result<Box<dyn Driver>> {
+pub fn driver_for(pid: u32) -> Result<Box<dyn Driver>> {
     Ok(Box::new(uia_driver::UiaDriver::new(pid)?))
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn driver_for(_pid: u32) -> Result<Box<dyn Driver>> {
+pub fn driver_for(_pid: u32) -> Result<Box<dyn Driver>> {
     Err("no accessibility driver on this platform".into())
 }
 
