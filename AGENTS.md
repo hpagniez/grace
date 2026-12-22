@@ -91,7 +91,7 @@ Release and hotfix branches: [docs/process/release.md](docs/process/release.md).
 - Assign the PR to `hpagniez`. He cannot be asked for a review: the PRs are opened under his account.
 - Commits and PR bodies end with the attribution lines `.claude/settings.json` gives, and say nothing else about the agent: no claude.ai session or project link, no `Claude-Session:` trailer, no "Requested by" line. Read a PR's body back after creating it and remove any.
 - Never open a PR on another PR's branch: it gets no CI, and `merge-when-green` deletes its base branch, which closes it. Wait for the first to merge.
-- To have a PR into `develop` merge itself once CI is green, add the `merge-when-green` label, only when the user asks for the merge. It merges with a merge commit, deletes the branch, and closes the issues the PR names with `Closes #N` (GitHub ignores closing keywords in a merge made with the workflow token). PRs into `main` and PRs from forks are merged by hand.
+- To have a PR into `develop` merge itself once CI is green, add the `merge-when-green` label, only on the user's word, standing or not. It merges with a merge commit, deletes the branch, and closes the issues the PR names with `Closes #N` (GitHub ignores closing keywords in a merge made with the workflow token). PRs into `main` and PRs from forks are merged by hand.
 
 ## Grace's own
 
