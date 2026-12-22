@@ -705,6 +705,29 @@ fn the_install_dialog_asks_which_data_to_use() {
         .unwrap();
 }
 
+/// #461: a click goes where the node is when it is sent, not where an earlier read put it. A dialog slides down into
+/// place as it opens, and a place read during the slide is above the control; the radio is handed here with such a
+/// place, two rows above where it rests.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn a_click_goes_where_the_node_is_now() {
+    let (app, tree) = dialog("switch-install");
+    let saved = |t: &Node| {
+        t.all()
+            .into_iter()
+            .find(|n| n.role == Role::RadioButton && n.name.starts_with("Use the data you had in"))
+            .cloned()
+    };
+    let mut radio = saved(&tree).unwrap();
+    let rect = radio.rect.as_mut().unwrap();
+    rect.y -= 2 * rect.height;
+    app.click(&radio).unwrap();
+    app.wait_for("the saved data chosen", WAIT, |t| {
+        saved(t).is_some_and(|r| r.states.checked)
+    })
+    .unwrap();
+}
+
 /// The install's progress dialog, which the e2e build opens on `GRACE_E2E_VIEW`: an e2e build is not packaged and
 /// installs nothing (R13.1). R8: the title, the bar with its value and name, the step's words, Cancel; none at the
 /// hand-over; a failure's message with the release page and Close.

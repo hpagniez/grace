@@ -148,7 +148,7 @@ pub struct Node {
     pub text: Option<String>,
     pub states: States,
     /// Where it is, when the platform says: on the screen through UI Automation, in its window through AT-SPI.
-    /// `Driver::hover` reads it as its backend wrote it.
+    /// A click or a hover reads the place again (#461).
     pub rect: Option<Rect>,
     pub path: Vec<usize>,
     pub children: Vec<Node>,

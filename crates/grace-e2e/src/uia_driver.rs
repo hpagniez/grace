@@ -1,5 +1,7 @@
 //! The Windows backend: UI Automation, which GPUI's AccessKit adapter serves. Reads the raw view, so nothing the
 //! app exposes is filtered out.
+use std::time::{Duration, Instant};
+
 use uiautomation::inputs::{Keyboard, Mouse};
 use uiautomation::patterns::{
     UIExpandCollapsePattern, UIInvokePattern, UILegacyIAccessiblePattern, UIRangeValuePattern, UISelectionItemPattern,
@@ -21,6 +23,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 use crate::{Driver, Key, Node, Rect, Result, Role, States};
+
+/// Two reads of an element's place this far apart that agree mean it has stopped moving, as on Linux.
+const REST: Duration = Duration::from_millis(100);
+/// An element still moving after this long is not coming to rest.
+const MOVING_LIMIT: Duration = Duration::from_secs(5);
 
 pub struct UiaDriver {
     automation: UIAutomation,
@@ -193,20 +200,8 @@ impl Driver for UiaDriver {
     }
 
     fn press(&self, node: &Node) -> Result<()> {
-        let mut at = self.window()?;
-        let hwnd: HWND = at.get_native_window_handle().map_err(err)?.into();
-        for &i in &node.path {
-            at = self
-                .children(&at)
-                .into_iter()
-                .nth(i)
-                .ok_or_else(|| format!("{:?} is gone", node.path))?;
-        }
-        // the tree may have changed since the read, and the path then leads to another element
-        node.check_found(
-            &node_role(&at, !node.path.is_empty())?,
-            &at.get_name().unwrap_or_default(),
-        )?;
+        let at = self.locate(node)?;
+        let hwnd = self.hwnd()?;
         // a click brings its window to the foreground first: a dialog opened in a window that is not active never
         // gets the focus, and the keys after it went nowhere (#301)
         self.to_foreground()?;
@@ -226,15 +221,13 @@ impl Driver for UiaDriver {
             at.set_focus().map_err(err)?;
             return Keyboard::new().send_keys("{space}").map_err(err);
         }
+        place_at_rest(node, &at)?;
         let (x, y) = self.check_in_window(node, &at, hwnd)?.centre();
         Mouse::new().click(&Point::new(x, y)).map_err(err)
     }
 
     fn hover(&self, node: &Node) -> Result<()> {
-        let (x, y) = node
-            .rect
-            .ok_or_else(|| format!("{:?} {:?} has no place on the screen", node.role, node.name))?
-            .centre();
+        let (x, y) = place_at_rest(node, &self.locate(node)?)?.centre();
         Mouse::new().move_to(&Point::new(x, y)).map_err(err)
     }
 
@@ -272,20 +265,14 @@ impl Driver for UiaDriver {
     }
 
     fn click(&self, node: &Node) -> Result<()> {
-        let (x, y) = node
-            .rect
-            .ok_or_else(|| format!("{:?} {:?} has no place on the screen", node.role, node.name))?
-            .centre();
         self.to_foreground()?;
+        let (x, y) = place_at_rest(node, &self.locate(node)?)?.centre();
         Mouse::new().click(&Point::new(x, y)).map_err(err)
     }
 
     fn right_click(&self, node: &Node) -> Result<()> {
-        let (x, y) = node
-            .rect
-            .ok_or_else(|| format!("{:?} {:?} has no place on the screen", node.role, node.name))?
-            .centre();
         self.to_foreground()?;
+        let (x, y) = place_at_rest(node, &self.locate(node)?)?.centre();
         Mouse::new().right_click(&Point::new(x, y)).map_err(err)
     }
 
@@ -434,6 +421,24 @@ impl Driver for UiaDriver {
 }
 
 impl UiaDriver {
+    /// The element the read `node` came from, found again by its path; an error if the path now leads to another.
+    fn locate(&self, node: &Node) -> Result<UIElement> {
+        let mut at = self.window()?;
+        for &i in &node.path {
+            at = self
+                .children(&at)
+                .into_iter()
+                .nth(i)
+                .ok_or_else(|| format!("{:?} is gone", node.path))?;
+        }
+        // the tree may have changed since the read, and the path then leads to another element
+        node.check_found(
+            &node_role(&at, !node.path.is_empty())?,
+            &at.get_name().unwrap_or_default(),
+        )?;
+        Ok(at)
+    }
+
     fn hwnd(&self) -> Result<HWND> {
         Ok(self.window()?.get_native_window_handle().map_err(err)?.into())
     }
@@ -441,15 +446,7 @@ impl UiaDriver {
     /// The element's place on the screen, once `Node::check_in_window` has found its centre in the window's client
     /// area, where a press reaches the app.
     fn check_in_window(&self, node: &Node, at: &UIElement, hwnd: HWND) -> Result<Rect> {
-        let r = at
-            .get_bounding_rectangle()
-            .map_err(|e| format!("{:?} {:?}: {e}", node.role, node.name))?;
-        let rect = Rect {
-            x: r.get_left(),
-            y: r.get_top(),
-            width: r.get_width(),
-            height: r.get_height(),
-        };
+        let rect = place(node, at)?;
         let mut client = RECT::default();
         let mut origin = POINT::default();
         // SAFETY: each call writes to the one struct it is given, which lives across it
@@ -468,6 +465,44 @@ impl UiaDriver {
         };
         node.check_in_window(rect, window)?;
         Ok(rect)
+    }
+}
+
+/// Where the element is now, on the screen.
+fn place(node: &Node, at: &UIElement) -> Result<Rect> {
+    let r = at
+        .get_bounding_rectangle()
+        .map_err(|e| format!("{:?} {:?}: {e}", node.role, node.name))?;
+    Ok(Rect {
+        x: r.get_left(),
+        y: r.get_top(),
+        width: r.get_width(),
+        height: r.get_height(),
+    })
+}
+
+/// Where the element is once it has stopped moving: two reads `REST` apart agree. A GPUI Kit dialog slides down into
+/// place over 250 ms as it opens and the tree follows it, while the pointer glides for up to 500 ms before it clicks:
+/// a place read during the slide is above the element by then (#461).
+// shortcut: a frame that stalls longer than `REST` mid-move reads as rest; sample the frame cadence if a click misses
+fn place_at_rest(node: &Node, at: &UIElement) -> Result<Rect> {
+    let start = Instant::now();
+    let mut last = place(node, at)?;
+    loop {
+        std::thread::sleep(REST);
+        let now = place(node, at)?;
+        if now == last {
+            return Ok(now);
+        }
+        if start.elapsed() > MOVING_LIMIT {
+            return Err(format!(
+                "{:?} {:?} was still moving after {} ms, last at {now:?}",
+                node.role,
+                node.name,
+                MOVING_LIMIT.as_millis()
+            ));
+        }
+        last = now;
     }
 }
 
