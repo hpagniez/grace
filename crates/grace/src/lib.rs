@@ -54,6 +54,8 @@ use gpui::App;
 /// What every window of the app needs: GPUI Kit, IBM Plex and the theme.
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
+    // Grace's words are English: GPUI Kit's right to left layout for an Arabic or Hebrew system would mirror them
+    gpui_base::LayoutDirection::Ltr.set_global(cx);
     assets::load_fonts(cx);
     a11y::bind_keys(cx);
     console::bind_keys(cx);
@@ -144,4 +146,20 @@ pub fn run() {
         grace.update(cx, |g, cx| g.start(cx));
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_base::LayoutDirection;
+
+    /// EN-03: GPUI Kit takes the layout's direction from the machine's language, and Grace is English wherever it runs.
+    #[gpui::test]
+    fn the_layout_reads_left_to_right_whatever_the_machines_language(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            // as `gpui_base::init` finds it on an Arabic or Hebrew machine
+            LayoutDirection::Rtl.set_global(cx);
+            super::init(cx);
+            assert_eq!(LayoutDirection::global(cx), LayoutDirection::Ltr);
+        });
+    }
 }
