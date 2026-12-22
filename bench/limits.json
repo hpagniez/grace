@@ -56,6 +56,13 @@
       "noise": 63,
       "machine": true
     },
+    "idle.wakeups.minimised": {
+      "unit": "/s",
+      "limit": 5,
+      "noise": 1,
+      "aim": 5,
+      "machine": false
+    },
     "run.memory.app": {
       "unit": "MB",
       "limit": 322.3,
@@ -184,43 +191,12 @@
       "aim": 50,
       "machine": true
     },
-    "smooth.run.fps": {
-      "unit": "fps",
-      "limit": 112,
-      "noise": 6,
-      "better": "higher",
-      "machine": true
-    },
     "smooth.run.frame": {
       "unit": "ms",
       "limit": 33,
       "noise": 8,
       "aim": 50,
       "machine": true
-    },
-    "page.nodes.open": {
-      "unit": "count",
-      "limit": 2845,
-      "noise": 118,
-      "machine": false
-    },
-    "page.nodes.run": {
-      "unit": "count",
-      "limit": 7654,
-      "noise": 365,
-      "machine": false
-    },
-    "page.heap.open": {
-      "unit": "MB",
-      "limit": 18,
-      "noise": 1,
-      "machine": false
-    },
-    "page.heap.run": {
-      "unit": "MB",
-      "limit": 24,
-      "noise": 2,
-      "machine": false
     },
     "run.memory.app@10k": {
       "unit": "MB",
@@ -350,43 +326,12 @@
       "aim": 50,
       "machine": true
     },
-    "smooth.run.fps@10k": {
-      "unit": "fps",
-      "limit": 94,
-      "noise": 13,
-      "better": "higher",
-      "machine": true
-    },
     "smooth.run.frame@10k": {
       "unit": "ms",
       "limit": 106,
       "noise": 25,
       "aim": 50,
       "machine": true
-    },
-    "page.nodes.open@10k": {
-      "unit": "count",
-      "limit": 2845,
-      "noise": 118,
-      "machine": false
-    },
-    "page.nodes.run@10k": {
-      "unit": "count",
-      "limit": 23660,
-      "noise": 1127,
-      "machine": false
-    },
-    "page.heap.open@10k": {
-      "unit": "MB",
-      "limit": 66,
-      "noise": 4,
-      "machine": false
-    },
-    "page.heap.run@10k": {
-      "unit": "MB",
-      "limit": 88,
-      "noise": 5,
-      "machine": false
     }
   }
 }

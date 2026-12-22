@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { judge, makeLimits, raisedLimits } from "./judge.mjs";
 import { MEASURES, RUN_PHASE } from "./measures.mjs";
@@ -20,7 +22,14 @@ function report(mode: "pr" | "release", b: Values, a: Values | null = null, roun
     mode,
     machine: "test",
     screen: "test",
-    builds: { a: a && { label: "a", exe: "a.exe" }, b: { label: "b", exe: "b.exe" } },
+    builds: {
+      a: (a && { label: "a", exe: "a.exe" }) as {
+        label: string;
+        exe: string;
+        gpui?: boolean;
+      } | null,
+      b: { label: "b", exe: "b.exe" } as { label: string; exe: string; gpui?: boolean },
+    },
     rounds,
     medians: { a, b },
   };
@@ -65,15 +74,11 @@ describe("MEASURES", () => {
     expect(MEASURES["size.zip"]).toEqual({ unit: "MB" });
     expect(MEASURES["start.paint.fresh"]).toEqual({ unit: "ms", release: true });
     expect(MEASURES["idle.cpu.shown"]).toEqual({ unit: "ms" });
-    expect(MEASURES["smooth.run.fps"]).toEqual({ unit: "fps" });
-    expect(MEASURES["page.nodes.open"]).toEqual({ unit: "count" });
-    expect(MEASURES["page.heap.run"]).toEqual({ unit: "MB" });
-    expect(MEASURES["idle.wakeups.minimised"]).toEqual({
-      unit: "/s",
-      release: true,
-      reported: true,
-      aim: 5,
-    });
+    expect(MEASURES["smooth.run.fps"]).toEqual({ unit: "fps", reported: true });
+    expect(MEASURES["page.nodes.open"]).toEqual({ unit: "count", reported: true });
+    expect(MEASURES["page.heap.run"]).toEqual({ unit: "MB", reported: true });
+    expect(MEASURES["idle.wakeups.minimised"]).toEqual({ unit: "/s", release: true, aim: 5 });
+    expect(MEASURES["idle.wakeups.gpu"]).toEqual({ unit: "/s", release: true, reported: true });
   });
 
   it("repeats every run, smooth and page id with @10k, for a release only", () => {
@@ -137,10 +142,10 @@ describe("judge", () => {
   });
 
   it("judges a measure that does not depend on the machine against its limit in PR mode", () => {
-    const nodes: Entry = { unit: "count", limit: 95, noise: 5, machine: false };
+    const size: Entry = { unit: "MB", limit: 95, noise: 5, machine: false };
     const out = judge(
-      report("pr", { "page.nodes.open": 96 }, { "page.nodes.open": 95 }),
-      limits({ "page.nodes.open": nodes }),
+      report("pr", { "size.zip": 96 }, { "size.zip": 95 }),
+      limits({ "size.zip": size }),
     );
     expect(out.rows[0]).toMatchObject({ limit: 95, verdict: "over limit" });
     expect(out.result).toBe("miss");
@@ -160,9 +165,9 @@ describe("judge", () => {
 
   it("reads a higher-is-better measure the other way round", () => {
     const fps: Entry = { unit: "fps", limit: 60, noise: 2, better: "higher", machine: true };
-    const l = limits({ "smooth.run.fps": fps });
+    const l = limits({ "run.cpu.app": fps });
     const run = (b: number, a = 70) =>
-      judge(report("release", { "smooth.run.fps": b }, { "smooth.run.fps": a }), l);
+      judge(report("release", { "run.cpu.app": b }, { "run.cpu.app": a }), l);
     expect(run(55).rows[0].verdict).toBe("over limit");
     expect(run(65).rows[0].verdict).toBe("worse");
     expect(run(69).rows[0].verdict).toBe("pass");
@@ -301,7 +306,7 @@ describe("judge", () => {
     expect(out.rows[1].aim).toBe(100);
   });
 
-  it("reports the wake-ups with the catalogue's aim, and judges them on nothing but build a", () => {
+  it("carries the catalogue's aim for the wake-ups", () => {
     const out = judge(
       report("release", { "idle.wakeups.minimised": 40, "idle.wakeups.gpu": 92 }),
       limits({}),
@@ -311,6 +316,78 @@ describe("judge", () => {
       ["idle.wakeups.gpu", null, null, "n/a"],
     ]);
     expect(out.result).toBe("pass");
+  });
+});
+
+describe("judge, Electron Grace (A) against GPUI Grace (B)", () => {
+  const committed = JSON.parse(
+    readFileSync(path.join(import.meta.dirname, "limits.json"), "utf8"),
+  ) as ReturnType<typeof limits>;
+  const atLimit: Values = Object.fromEntries(
+    Object.entries(committed.measures).map(([id, { limit }]) => [id, limit]),
+  );
+  const across = (b: Values, a: Values, mode: "pr" | "release" = "release") => {
+    const r = report(mode, b, a);
+    r.builds = {
+      a: { label: "a", exe: "a.exe", gpui: false },
+      b: { label: "b", exe: "b.exe", gpui: true },
+    };
+    return judge(r, committed);
+  };
+  const misses = (out: ReturnType<typeof judge>) =>
+    out.rows.filter((r) => !["pass", "better", "n/a"].includes(r.verdict)).map((r) => r.id);
+  const row = (out: ReturnType<typeof judge>, id: string) => out.rows.find((r) => r.id === id);
+
+  it("is a pass when B is within every limit", () => {
+    const out = across(atLimit, atLimit);
+    expect(misses(out)).toEqual([]);
+    expect(out.result).toBe("pass");
+  });
+
+  it.each(["pr", "release"] as const)(
+    "does not miss on a page or fps value only A has, in %s mode",
+    (mode) => {
+      const electron = { "page.nodes.open": 2000, "page.heap.run@10k": 30, "smooth.run.fps": 59 };
+      const out = across({}, electron, mode);
+      for (const id of Object.keys(electron))
+        expect(row(out, id)).toMatchObject({ limit: null, verdict: "n/a" });
+    },
+  );
+
+  it("misses when the wake-ups minimised are over 5 a second", () => {
+    const id = "idle.wakeups.minimised";
+    const out = across({ ...atLimit, [id]: 5.1 }, atLimit);
+    expect(row(out, id)).toMatchObject({ limit: 5, verdict: "over limit" });
+    expect(misses(out)).toEqual([id]);
+  });
+
+  it("does not miss on a GPU driver thread that wakes more than A's", () => {
+    const id = "idle.wakeups.gpu";
+    const out = across({ ...atLimit, [id]: 90 }, { ...atLimit, [id]: 60 });
+    expect(row(out, id)).toMatchObject({ change: 30, verdict: "n/a" });
+    expect(out.result).toBe("pass");
+  });
+
+  it("judges a frame measure on its limit alone", () => {
+    const frames = Object.keys(committed.measures).filter((id) => /\.frame(@10k)?$/.test(id));
+    expect(frames).toContain("smooth.run.frame");
+    expect(frames).toContain("smooth.select.idle.frame@10k");
+    const moved = (by: number) => Object.fromEntries(frames.map((id) => [id, atLimit[id]! + by]));
+    // B within every limit, far worse and far better than A: neither word
+    for (const by of [-1000, 1000]) {
+      const out = across(atLimit, { ...atLimit, ...moved(by) });
+      expect(frames.map((id) => row(out, id)?.verdict)).toEqual(frames.map(() => "n/a"));
+      expect(out.result).toBe("pass");
+    }
+    const id = "smooth.run.frame";
+    const over = across({ ...atLimit, [id]: atLimit[id]! + 1 }, atLimit);
+    expect(misses(over)).toEqual([id]);
+  });
+
+  it("still compares a frame measure of two builds of one kind", () => {
+    const id = "smooth.run.frame";
+    const out = judge(report("release", { [id]: 100 }, { [id]: 10 }), limits({}));
+    expect(out.rows[0].verdict).toBe("worse");
   });
 });
 
@@ -336,8 +413,10 @@ describe("makeLimits", () => {
     const r = {
       ...report("release", {}),
       rounds: [
-        ...rounds("idle.wakeups.minimised", "b", [40, 41, 39]),
         ...rounds("idle.wakeups.gpu", "b", [90, 92, 91]),
+        ...rounds("smooth.run.fps", "b", [60, 58, 59]),
+        ...rounds("page.nodes.open", "b", [3, 3, 3]),
+        ...rounds("page.heap.run@10k", "b", [30, 30, 30]),
       ],
     };
     expect(makeLimits(r, meta).measures).toEqual({});
@@ -367,13 +446,13 @@ describe("makeLimits", () => {
       rounds: [
         ...rounds("idle.cpu.shown", "b", [1000, 1000, 1000]),
         ...rounds("start.tree.reused", "b", [10, 10, 10]),
-        ...rounds("page.nodes.open", "b", [3, 3, 3]),
+        ...rounds("run.memory.app", "b", [3, 3, 3]),
       ],
     };
     const { measures } = makeLimits(r, meta);
     expect(measures["idle.cpu.shown"]).toMatchObject({ noise: 50, limit: 1050 });
     expect(measures["start.tree.reused"]).toMatchObject({ noise: 5, limit: 15 });
-    expect(measures["page.nodes.open"]).toMatchObject({ noise: 1, limit: 4 });
+    expect(measures["run.memory.app"]).toMatchObject({ noise: 1, limit: 4 });
   });
 
   it("gives the Smooth measures their aims", () => {
@@ -393,31 +472,14 @@ describe("makeLimits", () => {
     expect(measures["idle.memory"]).not.toHaveProperty("aim");
   });
 
-  it("marks sizes and page measures as independent of the machine", () => {
-    const ids = [
-      "size.unpacked",
-      "page.heap.open",
-      "page.nodes.run@10k",
-      "run.cpu.java",
-      "start.paint.reused",
-    ];
+  it("marks sizes as independent of the machine", () => {
+    const ids = ["size.unpacked", "run.cpu.java", "start.paint.reused"];
     const r = {
       ...report("release", {}),
       rounds: ids.flatMap((id) => rounds(id, "b", [100, 100, 100])),
     };
     const { measures } = makeLimits(r, meta);
-    expect(ids.map((id) => measures[id].machine)).toEqual([false, false, false, true, true]);
-  });
-
-  it("sets a higher-is-better limit at the median minus the noise", () => {
-    const r = { ...report("release", {}), rounds: rounds("smooth.run.fps", "b", [60, 58, 59]) };
-    expect(makeLimits(r, meta).measures["smooth.run.fps"]).toEqual({
-      unit: "fps",
-      limit: 56,
-      noise: 3,
-      better: "higher",
-      machine: true,
-    });
+    expect(ids.map((id) => measures[id].machine)).toEqual([false, true, true]);
   });
 
   it("rounds a limit to the unit: one decimal for MB, whole numbers for the rest", () => {
@@ -426,15 +488,11 @@ describe("makeLimits", () => {
       rounds: [
         ...rounds("idle.memory", "b", [96.43, 96.43, 96.43]),
         ...rounds("start.tree.reused", "b", [612.4, 612.4, 612.4]),
-        ...rounds("smooth.run.fps", "b", [59.6, 59.6, 59.6]),
-        ...rounds("page.nodes.open", "b", [100.5, 100.5, 100.5]),
       ],
     };
     const { measures } = makeLimits(r, meta);
     expect(measures["idle.memory"]).toMatchObject({ noise: 5, limit: 101.4 });
     expect(measures["start.tree.reused"]).toMatchObject({ noise: 31, limit: 643 });
-    expect(measures["smooth.run.fps"]).toMatchObject({ noise: 3, limit: 57 });
-    expect(measures["page.nodes.open"]).toMatchObject({ noise: 6, limit: 107 });
   });
 
   it("ignores warm-up rounds, build a and values it did not get", () => {

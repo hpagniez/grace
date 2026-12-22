@@ -91,7 +91,7 @@ Nothing guards this today. The [big-project note](../research/2026-10-29-big-pro
 | Run | "Finished" shown after Karate's last test, by the big-project note's method. |
 | Smooth | Click to paint and longest frame for four actions: select a test, expand all, open the HTTP tab, scroll the tree 60 notches. Each action is measured idle and during Run all. |
 | Smooth | Frame rate and longest frame over the whole Run all. |
-| Page | DOM nodes and JS heap after open and at the end of Run all. |
+| Page | DOM nodes and JS heap after open and at the end of Run all. Electron Grace only, and not judged, as the frame rate ([ADR 0035](../decisions/0035-judge-a-gpui-build-on-what-it-can-measure.md)). |
 
 3. The projects come from `writeBigProject`: 2,000 tests on every bench run, with 10,000 tests added in release mode.
 4. Each figure is the median of N rounds after one warm-up round: 3 on a PR, 5 at a release. When two builds are compared, rounds alternate (A, B, B, A, A, B, and so on).
@@ -107,7 +107,7 @@ Nothing guards this today. The [big-project note](../research/2026-10-29-big-pro
 2. The first limits are today's numbers: `develop` at `e3cfe3b7`, measured in release mode on the reference machine (R5.2). Every limit, Smooth ones included, is that median plus a noise margin, taken from the spread of its rounds and written next to it. A margin keeps a release measured within noise from missing half the time.
 3. The aims for the Smooth group: click to paint under 100 ms and no frame over 50 ms, the same idle and during a run. Today misses them in places (the [baseline check](../checks/2026-10-31-bench-baseline.md) records which, at 10,000 tests). A limit is never capped at its aim; limits move toward the aims as fixes land, through ordinary commits (R3.4).
 4. Lowering a limit is an ordinary commit. Raising one needs a new decision record: `scripts/check-pr.mjs` fails a PR that raises any limit without adding a file under `docs/decisions/`.
-5. Measures that depend on the machine (times, CPU, memory: Java's default heap scales with the machine's RAM) are judged against limits only on the reference machine. Measures that do not (sizes, DOM nodes, JS heap) are judged anywhere.
+5. Measures that depend on the machine (times, CPU, memory: Java's default heap scales with the machine's RAM) are judged against limits only on the reference machine. Measures that do not (sizes, and the wake-ups minimised) are judged anywhere.
 
 ### R4. Every PR
 

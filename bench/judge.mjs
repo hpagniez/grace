@@ -3,12 +3,14 @@ import { MEASURES } from "./measures.mjs";
 
 /** @typedef {Record<string, number | null>} Values */
 
+/** @typedef {{ label: string, exe: string, gpui?: boolean }} Build `gpui` marks GPUI Grace. */
+
 /**
  * @typedef {object} Report What the bench writes: every round, and the medians the table and the judge read.
  * @property {"pr" | "release"} mode
  * @property {string} machine
  * @property {string} screen Where the bench placed the app's window.
- * @property {{ a: { label: string, exe: string } | null, b: { label: string, exe: string } }} builds `b` is the build under test, `a` the one it is compared with.
+ * @property {{ a: Build | null, b: Build }} builds `b` is the build under test, `a` the one it is compared with.
  * @property {{ build: "a" | "b", warmup: boolean, load: number, values: Values }[]} rounds
  * @property {{ a: Values | null, b: Values }} medians
  */
@@ -61,7 +63,8 @@ function range(
  * build a beyond its noise, or was not measured: in release mode when it has a limit, in PR mode when build a
  * measured it. The noise is the larger of the limit's (5% of build a's value when there is no limit) and the
  * spread of either build's rounds, so a move within that day's spread is no change. A PR measures a subset, so
- * its table leaves out a measure neither build has.
+ * its table leaves out a measure neither build has. A reported measure never makes a miss. A `.frame` row of GPUI
+ * Grace against Electron Grace is judged on its limit alone: the two builds do not measure the same thing (ADR 0035).
  * @param {Report} report
  * @param {Limits} limits
  * @returns {{ result: "pass" | "miss", rows: Row[] }}
@@ -69,6 +72,7 @@ function range(
 export function judge(report, limits) {
   const { a: medianA, b: medianB } = report.medians;
   const release = report.mode === "release";
+  const toGpui = !report.builds.a?.gpui && report.builds.b.gpui;
   const ids = inTableOrder(
     new Set([
       ...Object.keys(limits.measures),
@@ -79,17 +83,18 @@ export function judge(report, limits) {
   /** @type {Row[]} */
   const rows = ids.map((id) => {
     const entry = limits.measures[id];
-    const higher = entry ? entry.better === "higher" : MEASURES[id]?.unit === "fps";
+    const higher = entry?.better === "higher";
     const limit = entry && (release || !entry.machine) ? entry.limit : null;
     const a = medianA?.[id] ?? null;
     const b = medianB[id] ?? null;
     const change = a === null || b === null ? null : b - a;
     /** @type {Row["verdict"]} */
     let verdict;
+    if (MEASURES[id]?.reported) verdict = "n/a";
     // in PR mode, a has it here: the PR broke a probe that its base can take
-    if (b === null) verdict = entry || !release ? "not measured" : "n/a";
+    else if (b === null) verdict = entry || !release ? "not measured" : "n/a";
     else if (limit !== null && (higher ? b < limit : b > limit)) verdict = "over limit";
-    else if (a === null) verdict = "n/a";
+    else if (a === null || (toGpui && /\.frame(@10k)?$/.test(id))) verdict = "n/a";
     else {
       const noise = Math.max(
         entry ? entry.noise : Math.abs(a) / 20,
@@ -135,18 +140,16 @@ export function makeLimits(report, meta) {
         ? Math.max(spread, 1)
         : Math.max(spread, mid / 20, unit === "ms" ? 5 : 1),
     );
-    const higher = unit === "fps";
     const scale = unit === "MB" ? 10 : 1;
     const aim = id.startsWith("smooth.")
       ? AIMS[id.replace("@10k", "").split(".").at(-1)]
       : undefined;
     measures[id] = {
       unit,
-      limit: Math.round((higher ? mid - noise : mid + noise) * scale) / scale,
+      limit: Math.round((mid + noise) * scale) / scale,
       noise,
       ...(aim && { aim }),
-      ...(higher && { better: "higher" }),
-      machine: !/^(size|page)\./.test(id),
+      machine: !id.startsWith("size."),
     };
   }
   return { machine: meta.machine, commit: meta.commit, measures };

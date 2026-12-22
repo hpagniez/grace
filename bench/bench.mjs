@@ -794,8 +794,12 @@ async function main() {
     machine: machine(),
     screen,
     builds: {
-      a: builds.a && { label: builds.a.label, exe: shown(builds.a.exe) },
-      b: { label: builds.b.label, exe: shown(builds.b.exe) },
+      a: builds.a && {
+        label: builds.a.label,
+        exe: shown(builds.a.exe),
+        gpui: isGpui(builds.a.exe),
+      },
+      b: { label: builds.b.label, exe: shown(builds.b.exe), gpui: isGpui(builds.b.exe) },
     },
     rounds: results,
     medians: { a: builds.a ? medians("a") : null, b: medians("b") },
