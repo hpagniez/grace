@@ -243,7 +243,7 @@ Feature: Light and fast guard
     Then it reports the CPU time of the app's process tree for each
 
   Scenario: Numbers on a PR
-    Given a PR into develop that changes src/
+    Given a PR into develop that changes GPUI Grace
     When the perf workflow runs
     Then it posts one comment with the table comparing the PR to its base
     And a later push updates that comment instead of adding another

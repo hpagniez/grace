@@ -2,13 +2,15 @@
 //! (docs/specs/2026-11-12-ci-scope.md). `test.yml` and `perf.yml` read its lines from `$GITHUB_OUTPUT`. A run that
 //! would only repeat a passed one touches no area: a PR into `develop` marked ready on a commit that already passed.
 
-/// Electron Grace: `unit`, `e2e` and `perf`.
+/// Electron Grace: `unit` and `e2e`.
 pub const ELECTRON: u8 = 1;
-/// GPUI Grace: `rust`.
+/// GPUI Grace: `rust` and `perf`.
 pub const GPUI: u8 = 2;
 /// The Node scripts, whose tests are in `npm test`: `unit`.
 pub const SCRIPTS: u8 = 4;
-pub const ALL: u8 = ELECTRON | GPUI | SCRIPTS;
+/// The bench, which `perf` runs; its own tests are in `npm test`: `perf`.
+pub const BENCH: u8 = 8;
+pub const ALL: u8 = ELECTRON | GPUI | SCRIPTS | BENCH;
 
 /// The rule, first match wins: a pattern ending in `/` is a folder, one starting with `*` a suffix, one ending in `*`
 /// the start of a top-level file's name, any other a path. A path no row matches touches every area.
@@ -17,6 +19,8 @@ const RULES: &[(&str, u8)] = &[
     ("*.md", 0),
     ("docs/", 0),
     (".claude/", 0),
+    // its run on the PR is its only test
+    (".github/workflows/perf.yml", BENCH),
     (".github/", 0),
     // the release zip's layout: its Windows test runs in the `rust` job's `cargo test --workspace`
     ("crates/xtask/src/package_gpui.rs", GPUI),
@@ -38,8 +42,10 @@ const RULES: &[(&str, u8)] = &[
     ("scripts/vendor.json", ELECTRON | GPUI),
     ("scripts/fetch-vendor.mjs", ELECTRON | GPUI),
     ("src/", ELECTRON),
+    // the bench's project
+    ("e2e/big-project.ts", ELECTRON | BENCH),
     ("e2e/", ELECTRON),
-    ("bench/", ELECTRON),
+    ("bench/", ELECTRON | BENCH),
     ("package-lock.json", ELECTRON),
     ("tsconfig.json", ELECTRON),
     ("forge.config.mts", ELECTRON),
@@ -57,7 +63,12 @@ const RULES: &[(&str, u8)] = &[
     ("scripts/", SCRIPTS),
 ];
 
-const NAMES: [(&str, u8); 3] = [("electron", ELECTRON), ("gpui", GPUI), ("scripts", SCRIPTS)];
+const NAMES: [(&str, u8); 4] = [
+    ("electron", ELECTRON),
+    ("gpui", GPUI),
+    ("scripts", SCRIPTS),
+    ("bench", BENCH),
+];
 
 fn matches(pattern: &str, path: &str) -> bool {
     if let Some(suffix) = pattern.strip_prefix('*') {
@@ -98,13 +109,15 @@ pub fn scope(base: Option<&str>, git: &dyn Fn(&[&str]) -> Option<String>) -> Res
     Ok(diff.lines().fold(0, |all, path| all | areas(path)))
 }
 
-/// Whether this workflow already ended in success on this commit, as GitHub says through `gh`. `false` when it
-/// cannot be asked: when unsure, everything runs.
+/// Whether this workflow already ended in success for a PR on this commit, as GitHub says through `gh`; a run by hand,
+/// such as `perf`'s rehearsal, stands for none. `false` when it cannot be asked: when unsure, everything runs.
 pub fn passed(repository: &str, workflow: &str, sha: &str, gh: &dyn Fn(&[&str]) -> Option<String>) -> bool {
     if repository.is_empty() || workflow.is_empty() || sha.is_empty() {
         return false;
     }
-    let runs = format!("repos/{repository}/actions/workflows/{workflow}/runs?head_sha={sha}&status=success&per_page=1");
+    let runs = format!(
+        "repos/{repository}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={sha}&status=success&per_page=1"
+    );
     gh(&["api", &runs, "--jq", ".total_count"])
         .is_some_and(|count| count.trim().parse::<u64>().is_ok_and(|count| count > 0))
 }
@@ -203,7 +216,6 @@ mod tests {
             &[
                 "src/main/runner.ts",
                 "e2e/run.spec.ts",
-                "bench/bench.mjs",
                 "package-lock.json",
                 "tsconfig.json",
                 "vite.main.config.mts",
@@ -212,6 +224,13 @@ mod tests {
             ],
             ELECTRON,
         );
+    }
+
+    #[test]
+    fn the_bench_and_its_workflow_run_perf() {
+        assert_eq!(areas("bench/bench.mjs"), ELECTRON | BENCH);
+        assert_eq!(areas("e2e/big-project.ts"), ELECTRON | BENCH);
+        assert_eq!(areas(".github/workflows/perf.yml"), BENCH);
     }
 
     #[test]
@@ -261,9 +280,12 @@ mod tests {
 
     #[test]
     fn outputs_names_every_area() {
-        assert_eq!(outputs(0), "electron=false\ngpui=false\nscripts=false\n");
-        assert_eq!(outputs(ELECTRON | SCRIPTS), "electron=true\ngpui=false\nscripts=true\n");
-        assert_eq!(outputs(ALL), "electron=true\ngpui=true\nscripts=true\n");
+        assert_eq!(outputs(0), "electron=false\ngpui=false\nscripts=false\nbench=false\n");
+        assert_eq!(
+            outputs(ELECTRON | SCRIPTS),
+            "electron=true\ngpui=false\nscripts=true\nbench=false\n"
+        );
+        assert_eq!(outputs(ALL), "electron=true\ngpui=true\nscripts=true\nbench=true\n");
     }
 
     #[test]
@@ -330,7 +352,7 @@ mod tests {
             assert_eq!(args[0], "api");
             assert_eq!(
                 args[1],
-                "repos/o/r/actions/workflows/test.yml/runs?head_sha=abc&status=success&per_page=1"
+                "repos/o/r/actions/workflows/test.yml/runs?event=pull_request&head_sha=abc&status=success&per_page=1"
             );
             Some("2\n".to_string())
         };

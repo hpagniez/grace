@@ -47,8 +47,8 @@ jobs:
     needs: bump
     if: ${{ needs.bump.outputs.pr != '' }}
     runs-on: ubuntu-latest
-    # test.yml's Windows e2e and perf take about an hour; the script gives up after 110 minutes
-    timeout-minutes: 120
+    # longer than the script waits, which is longer than any run it waits for may take
+    timeout-minutes: 150
     permissions:
       contents: write
       pull-requests: write
