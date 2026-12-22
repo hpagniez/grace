@@ -113,8 +113,8 @@ export function readiness(watch) {
 
 /**
  * The probes a running Grace has printed: `all` in order, the first time of each in `seen`, `waitFor` for the first of a
- * name and `next` for the one after another, come already or not, and `fail` for an app that is gone, which rejects every
- * wait.
+ * name and `next` for the one after another, come already or not, `fail` for an app that is gone, which rejects every
+ * wait, and `check` for code that waits for something else.
  */
 export function probeReader() {
   /** @type {{ name: string, ms: number }[]} */
@@ -169,6 +169,10 @@ export function probeReader() {
     fail(/** @type {Error} */ e) {
       failed ??= e;
       for (const w of waiting) w.reject(e);
+    },
+    /** Throws what `fail` was given, once the app is gone. */
+    check() {
+      if (failed) throw failed;
     },
     /**
      * The first time of the probe `name`, now or once it comes; rejects with `why` after `timeoutMs`.
@@ -509,11 +513,13 @@ export async function measureRun(app, deps) {
     const at = pixels(runAll);
     const { result: smooth, longest } = await pinged(deps.ping, app.pid, async () => {
       await deps.drive(["click", String(app.pid), ...at]);
-      for (const until = Date.now() + startMs; eventsFile() === null; await sleep(250))
+      for (const until = Date.now() + startMs; eventsFile() === null; await sleep(250)) {
+        app.probes.check();
         if (Date.now() > until)
           throw new Error(
             `Run all did not start in ${startMs / 1000} s: the click at ${at.join(", ")} started no run`,
           );
+      }
       const got = await deps.during();
       await app.probes.waitFor("run_over", limitMs, "Run all did not finish");
       return got;

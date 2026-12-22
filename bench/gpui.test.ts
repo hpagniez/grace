@@ -245,6 +245,15 @@ describe("Run all", () => {
     expect(steps.slice(-2)).toEqual(["ping stopped", "sampler stopped"]);
   });
 
+  it("says how Grace died when the click on Run all killed it, not that the click missed", async () => {
+    const { app, deps } = stub({ started: false });
+    const drive = async (args: string[]) => {
+      app.probes.fail(new Error("Grace.exe exited (3)"));
+      return deps.drive(args);
+    };
+    await expect(measureRun(app, { ...deps, drive })).rejects.toThrow(/exited \(3\)/);
+  });
+
   it("fails at once when the run ends other than Finished", async () => {
     const { app, deps } = stub({ finished: false });
     await expect(measureRun(app, deps)).rejects.toThrow(/not Finished/);
