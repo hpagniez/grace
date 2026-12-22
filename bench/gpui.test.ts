@@ -458,6 +458,19 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
     }
   });
 
+  it("takes only the actions it is asked for, the feature opened all the same", async () => {
+    const app = await start(["stays", "first_frame", "tree_shown"]);
+    const { calls, ...h } = hands([
+      ["toggled", "frame"],
+      ["panel_shown", "frame"],
+      ["panel_shown", "frame"],
+    ]);
+    const got = await smoothActions(app, h, { state: "idle", controls: CONTROLS, only: ["http"] });
+    expect(calls).toEqual(["click 10 100", "click 13 500", "click 14 500"]);
+    expect(got["smooth.http.idle.paint"]).toBeGreaterThanOrEqual(0);
+    expect(got["smooth.select.idle.paint"]).toBeNull();
+  });
+
   it("whose run ends before an action leaves that action unmeasured", async () => {
     const app = await start(["stays", "first_frame", "tree_shown"]);
     const { calls, ...h } = hands([["selected", "frame", "run_over"]]);
@@ -545,11 +558,12 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
     const cmd = helper(`
       console.log("pinging");
       const t = setInterval(() => {
-        if (require("node:fs").existsSync(args[2])) { console.log("23"); clearInterval(t); }
+        if (require("node:fs").existsSync(args[2])) { console.log("23 1766400000123"); clearInterval(t); }
       }, 5);`);
     const ping = await startPing(cmd, 7, stopFile);
     expect(existsSync(stopFile)).toBe(false);
     await expect(ping.stop()).resolves.toBe(23);
+    expect(ping.at()).toBe(1766400000123); // when it was asked, on the probes' clock
   });
 
   it("of grace-drive ping that cannot ask fails, and says why", async () => {

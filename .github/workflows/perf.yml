@@ -4,6 +4,7 @@
 # does. Same triggers and skips as test.yml. A fork's or Dependabot's token is read-only: those PRs get the job summary
 # only. By hand: the chosen ref against develop, or, with -f rehearsal=true, the release benchmark of the chosen ref
 # against the released 1.0.0-rc.9 (docs/process/release.md): a VM's numbers, to try the command, never a release's record.
+# -f bench-args='--split bench,quiet' has the rehearsal look for a cause instead (bench/split.mjs).
 name: perf
 
 on:
@@ -16,6 +17,10 @@ on:
         description: Rehearse the release benchmark against the released 1.0.0-rc.9
         type: boolean
         default: false
+      bench-args:
+        description: More arguments for the rehearsal's bench/bench.mjs, such as --split bench,quiet
+        type: string
+        default: ""
 
 permissions:
   # scope asks whether this commit already passed this workflow
@@ -59,7 +64,9 @@ jobs:
     if: ${{ needs.scope.outputs.gpui == 'true' || needs.scope.outputs.bench == 'true' }}
     runs-on: windows-latest
     # 35 minutes without a cache, 23 of them the bench, whose 8 rounds may each wait 5 more for a quiet machine
-    timeout-minutes: ${{ inputs.rehearsal && 350 || 90 }}
+    # the rehearsal took 53 minutes (run 51074909206), and its 12 rounds may each wait 5 more; a split takes as long as
+    # what it is asked, so it gets a hosted runner's most
+    timeout-minutes: ${{ inputs.rehearsal && (inputs.bench-args != '' && 350 || 120) || 90 }}
     env:
       # the bench drives no Electron of node_modules; package-gpui takes licence files from there
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
@@ -153,7 +160,9 @@ jobs:
         working-directory: head
         env:
           GH_TOKEN: ${{ github.token }}
-        run: cargo xtask bench-release 1.0.0-rc.9
+          BENCH_ARGS: ${{ inputs.bench-args }}
+        # unquoted: several arguments, none with a space inside
+        run: cargo xtask bench-release 1.0.0-rc.9 $BENCH_ARGS
       # a bench that measured but could not stop an app exits 1 after writing the table: still show it
       - name: summary
         if: ${{ !cancelled() && hashFiles('head/bench-out/bench.md') != '' }}

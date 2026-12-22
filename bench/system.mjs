@@ -170,9 +170,10 @@ export async function sample(rootPid) {
  * before `stop()`. A root that exits later just ends the samples: the figures so far stand.
  * @param {number} rootPid
  * @param {number} [everyMs]
+ * @param {(procs: Proc[]) => void} [onSample] gets each sample's processes
  * @returns {{ pid: number | undefined, ready: Promise<void>, stop(): Promise<{ appPeakMB: number, javaPeakMB: number, appCpuMs: number, javaCpuMs: number }> }}
  */
-export function startSampler(rootPid, everyMs = 500) {
+export function startSampler(rootPid, everyMs = 500, onSample) {
   if (!Number.isInteger(everyMs) || everyMs < 1)
     throw new TypeError(`not a period in ms: ${everyMs}`);
   const ps = spawn(
@@ -220,6 +221,7 @@ while ($true) {
     }
     const s = splitTree(procs);
     meter.add(procs);
+    onSample?.(procs);
     appPeakMB = Math.max(appPeakMB, s.app.privateMB);
     javaPeakMB = Math.max(javaPeakMB, s.java.privateMB);
     sampled = true;
@@ -360,7 +362,7 @@ export function folderMB(dir) {
 export const GPU_DRIVER =
   /^(nvwgf2umx?|nvd3dumx?|nvoglv(32|64)|nvldumdx?|amdxx(32|64)|amdxc(32|64)|atidxx(32|64)|atiumd(64|6a)|aticfx(32|64)|igd10iumd(32|64)|igd12umd(32|64)|igdumdim(32|64)|igc(32|64))\.dll$/i;
 
-/** @typedef {{ pid: number, id: number, cs: number, start: string }} Thread One thread: its context switches so far and the module its start address is in (`name.dll+0x…`, or a bare address). */
+/** @typedef {{ pid: number, id: number, cs: number, cpu: number, name: string, start: string, proc: string }} Thread One thread: its context switches and its CPU in ms so far, the name it gave itself (often none), the module its start address is in (`name.dll+0x…`, or a bare address), and its process: Electron's `--type`, else `app`. */
 
 /**
  * Every thread of the tree under `rootPid`, from one PowerShell call: its context switches so far and where it
@@ -376,14 +378,16 @@ Add-Type -Namespace Bench -Name Thread -MemberDefinition @'
 [DllImport("kernel32.dll")] public static extern IntPtr OpenThread(uint access, bool inherit, uint id);
 [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
 [DllImport("ntdll.dll")] public static extern int NtQueryInformationThread(IntPtr h, int cls, out IntPtr info, int size, IntPtr ret);
+[DllImport("kernel32.dll")] public static extern int GetThreadDescription(IntPtr h, [MarshalAs(UnmanagedType.LPWStr)] out string name);
 '@
-$all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate
+$all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate, CommandLine
 $ids = Select-Tree $all ${rootPid}
+$proc = @{}; foreach ($p in $all) { $proc[[int]$p.ProcessId] = if ($p.CommandLine -match '--type=([\\w-]+)') { $Matches[1] } else { 'app' } }
 if (-not ($all | Where-Object { $_.ProcessId -eq ${rootPid} })) { [Console]::Error.WriteLine('process ${rootPid} is not running'); exit 1 }
 $rows = foreach ($p in $ids) {
   $mods = try { (Get-Process -Id $p).Modules | ForEach-Object { [pscustomobject]@{ n = $_.ModuleName; b = $_.BaseAddress.ToInt64(); e = $_.BaseAddress.ToInt64() + $_.ModuleMemorySize } } } catch { @() }
-  Get-CimInstance -Query "SELECT IDThread, ContextSwitchesPersec FROM Win32_PerfRawData_PerfProc_Thread WHERE IDProcess=$p" | ForEach-Object {
-    $start = ''
+  Get-CimInstance -Query "SELECT IDThread, ContextSwitchesPersec, PercentProcessorTime FROM Win32_PerfRawData_PerfProc_Thread WHERE IDProcess=$p" | ForEach-Object {
+    $start = ''; $name = ''
     $h = [Bench.Thread]::OpenThread(0x0040, $false, [uint32]$_.IDThread) # THREAD_QUERY_INFORMATION
     if ($h -ne [IntPtr]::Zero) {
       $a = [IntPtr]::Zero
@@ -391,9 +395,10 @@ $rows = foreach ($p in $ids) {
         $v = $a.ToInt64(); $m = $mods | Where-Object { $v -ge $_.b -and $v -lt $_.e } | Select-Object -First 1
         $start = if ($m) { '{0}+0x{1:x}' -f $m.n, ($v - $m.b) } else { '0x{0:x}' -f $v }
       }
+      [void][Bench.Thread]::GetThreadDescription($h, [ref]$name)
       [void][Bench.Thread]::CloseHandle($h)
     }
-    [pscustomobject]@{ pid = $p; id = [int]$_.IDThread; cs = [long]$_.ContextSwitchesPersec; start = $start }
+    [pscustomobject]@{ pid = $p; id = [int]$_.IDThread; cs = [long]$_.ContextSwitchesPersec; cpu = [long]$_.PercentProcessorTime / 1e4; name = [string]$name; start = $start; proc = $proc[[int]$p] }
   }
 }
 ConvertTo-Json -Compress -InputObject @($rows)`);

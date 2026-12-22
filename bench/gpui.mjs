@@ -21,6 +21,8 @@ const WATCH_LIMIT_MS = 180_000;
 const EFFECT_MS = 30_000;
 /** How long a locate start may wait for its accessibility client to show: GPUI redraws the window when one connects. */
 const A11Y_SHOWN_MS = 10_000;
+/** The marks a run makes by the hundred: they are not what the app said. */
+const EVERY_FRAME = new Set(["draw", "painted", "frame", "apply", "applied"]);
 /** The notches the tree is scrolled by, as in probes.mjs `scrollTree`, and the settling after them. */
 const NOTCHES = 60;
 const SCROLL_SETTLE_MS = 300;
@@ -250,7 +252,7 @@ export async function startGpui(exe, opts) {
       const line = buf.slice(0, i);
       const probe = parseProbe(line);
       if (probe) probes.feed(probe);
-      if (probe?.name === "frame") continue; // a run's would push out what the app said
+      if (probe && EVERY_FRAME.has(probe.name)) continue; // they would push out what the app said
       tail.push(line);
       if (tail.length > 20) tail.shift();
     }
@@ -310,11 +312,12 @@ export const runHelper = ([exe, ...pre], args) =>
 
 /**
  * Starts `grace-drive ping` on the window of `pid`, and gives it once the window has answered: `stop` ends it, through
- * `stopFile`, and gives the longest answer since, in ms (ADR 0035). It ends by itself when the window goes.
+ * `stopFile`, and gives the longest answer since, in ms (ADR 0035); `at` then gives when that one was asked, in Unix
+ * ms. It ends by itself when the window goes.
  * @param {string[]} cmd
  * @param {number} pid
  * @param {string} stopFile a path where nothing is yet
- * @returns {Promise<{ pid: number | undefined, stop(): Promise<number> }>}
+ * @returns {Promise<{ pid: number | undefined, stop(): Promise<number>, at(): number }>}
  */
 export async function startPing([exe, ...pre], pid, stopFile) {
   const child = spawn(exe, [...pre, "ping", String(pid), stopFile], {
@@ -324,6 +327,7 @@ export async function startPing([exe, ...pre], pid, stopFile) {
   let out = "";
   let err = "";
   child.stderr.setEncoding("utf8").on("data", (d) => (err += d));
+  let at = NaN;
   const pinging = Promise.withResolvers();
   child.stdout.setEncoding("utf8").on("data", (d) => {
     out += d;
@@ -333,7 +337,8 @@ export async function startPing([exe, ...pre], pid, stopFile) {
   const longest = new Promise((resolve, reject) => {
     child.on("error", reject);
     child.on("close", (code) => {
-      const ms = /^pinging\r?\n(\d+)\r?\n$/.exec(out)?.[1];
+      const [, ms, asked] = /^pinging\r?\n(\d+) (\d+)\r?\n$/.exec(out) ?? [];
+      at = Number(asked);
       if (code === 0 && ms) resolve(Number(ms));
       else reject(new Error(`grace-drive ping failed: ${err.trim() || `it printed ${out}`}`));
     });
@@ -346,6 +351,7 @@ export async function startPing([exe, ...pre], pid, stopFile) {
       writeFileSync(stopFile, "");
       return longest;
     },
+    at: () => at,
   };
 }
 
@@ -407,19 +413,21 @@ export async function locateControls(app, drive) {
  * test, close then open the top folder (the open is measured), scroll the tree, open the HTTP tab and go back to Console.
  * `.paint` is from the input to the first frame that shows it, `.frame` the longest time the window took to answer
  * meanwhile (ADR 0035). Idle, the first feature is opened before, so there are tests to select, and stays open for the
- * run. An action whose run is over before it starts reads null; one that changes nothing rejects.
+ * run. An action whose run is over before it starts reads null; one that changes nothing rejects. `only` leaves the
+ * other actions undone, for `bench.mjs --split`.
  * @param {Driven} app
  * @param {Hands} hands
- * @param {{ state: "idle" | "run", controls: Controls, effectMs?: number }} opts
+ * @param {{ state: "idle" | "run", controls: Controls, effectMs?: number, only?: string[] }} opts
  * @returns {Promise<Record<string, number | null>>}
  */
-export async function smoothActions(app, { drive, ping }, { state, controls, effectMs }) {
+export async function smoothActions(app, { drive, ping }, { state, controls, effectMs, only }) {
   /** @type {Record<string, number | null>} */
   const got = {};
   for (const action of ["select", "expand", "http"]) got[`smooth.${action}.${state}.paint`] = null;
   for (const action of ["select", "expand", "scroll", "http"])
     got[`smooth.${action}.${state}.frame`] = null;
-  const going = () => state === "idle" || !app.probes.seen.has("run_over");
+  const going = (/** @type {string} */ action) =>
+    (!only || only.includes(action)) && (state === "idle" || !app.probes.seen.has("run_over"));
   const click = (
     /** @type {string} */ what,
     /** @type {Point} */ at,
@@ -440,12 +448,12 @@ export async function smoothActions(app, { drive, ping }, { state, controls, eff
 
   if (state === "idle") await click("opening a feature", controls.feature, "toggled");
   const test = controls.tests[state === "idle" ? 0 : 1];
-  if (going()) await timed("select", () => click("selecting a test", test, "selected"));
-  if (going()) {
+  if (going("select")) await timed("select", () => click("selecting a test", test, "selected"));
+  if (going("expand")) {
     await click("closing the top folder", controls.folder, "toggled");
     await timed("expand", () => click("opening the top folder", controls.folder, "toggled"));
   }
-  if (going()) {
+  if (going("scroll")) {
     await timed("scroll", async () => {
       await wheel("scrolling the tree", -NOTCHES);
       await sleep(SCROLL_SETTLE_MS);
@@ -454,7 +462,7 @@ export async function smoothActions(app, { drive, ping }, { state, controls, eff
     // back to the top, where the run's actions look for their rows
     if (state === "idle") await wheel("scrolling the tree back", NOTCHES);
   }
-  if (going()) {
+  if (going("http")) {
     await timed("http", () => click("opening the HTTP tab", controls.http, "panel_shown"));
     await click("going back to Console", controls.console, "panel_shown");
   }

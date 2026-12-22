@@ -36,7 +36,10 @@ commands:
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("audit") => ExitCode::from(audit::run()),
-        Some("bench-release") => ExitCode::from(bench_release::run_command(std::env::args().nth(2))),
+        Some("bench-release") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            ExitCode::from(bench_release::run_command(&args))
+        }
         Some("check-rules") => ExitCode::from(rules::run()),
         Some("check-pr") => ExitCode::from(pr::run()),
         Some("docs") => ExitCode::from(docs::run()),

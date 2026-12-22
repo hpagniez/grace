@@ -16,8 +16,12 @@
 // never measured.
 // `--watch`, for GPUI builds, takes the start and idle measures with watch mode on for that project
 // (docs/specs/2026-11-03-watch-mode.md, Cost).
+// `--split <names>` finds why a measure reads what it does, in place of the bench: each round does each named split of
+// Run all in turn on each build (split.mjs `RUNS` and `OTHERS`; `@10k` after a name for the 10,000-test project), and the
+// figures go to split.json and bench.md. It judges nothing, and with `--release` it takes that mode's 5 rounds.
 // `--limits-from` measures nothing: it turns the rounds of a release-mode bench.json of build B into bench/limits.json.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -57,12 +61,25 @@ import {
   TREE,
 } from "./probes.mjs";
 import { markdown } from "./report.mjs";
+import {
+  detailsRegion,
+  drawing,
+  firstFrame,
+  gcStats,
+  held,
+  javaArgs,
+  parseSplits,
+  RUNS,
+  splitTable,
+  threadCpu,
+} from "./split.mjs";
 import { median, order } from "./stats.mjs";
 import {
   folderMB,
   minimise,
   sample,
   screens,
+  splitTree,
   startSampler,
   threads,
   waitForQuiet,
@@ -238,12 +255,23 @@ function buildDrive() {
 const drive = (/** @type {string[]} */ args) => runHelper([DRIVE], args);
 
 let pings = 0;
+/** The longest answer of each ping that has ended and when it was asked, for `--split`. */
+/** @type {{ at: number, ms: number }[]} */
+const longest = [];
 /** Times the answers of the window of `pid` until what it gives is called, which gives the longest in ms. */
 async function ping(/** @type {number} */ pid) {
   const stopFile = path.join(/** @type {string} */ (workDir), `ping-${++pings}`);
   const helper = await startPing([DRIVE], pid, stopFile);
   live.add(helper);
-  return () => helper.stop().finally(() => live.delete(helper));
+  return async () => {
+    try {
+      const ms = await helper.stop();
+      longest.push({ at: helper.at(), ms });
+      return ms;
+    } finally {
+      live.delete(helper);
+    }
+  };
 }
 
 /** Where `locate` found the controls, by build. */
@@ -271,24 +299,31 @@ async function locateOnce(/** @type {string} */ exe, /** @type {string} */ proje
 /**
  * The Run and Smooth groups on one project for a GPUI build, as `interactive` takes them of Electron Grace: a start of
  * its own with the tree shown, the actions idle, then Run all with the sampler on and the same actions during it
- * (`gpui.mjs` `smoothActions`, `measureRun`). `tag` suffixes every id (`@10k`).
+ * (`gpui.mjs` `smoothActions`, `measureRun`). `tag` suffixes every id (`@10k`). `plan` is the split's, and `watch` gets
+ * what a split reads beside the figures.
  * @param {string} exe
  * @param {Project} project
  * @param {string} tag
  * @param {import("./gpui.mjs").Controls} controls
+ * @param {import("./split.mjs").Plan} [plan]
+ * @param {ReturnType<typeof runWatch>} [watch]
  * @returns {Promise<Values>}
  */
-async function interactiveGpui(exe, { dir }, tag, controls) {
+async function interactiveGpui(exe, { dir }, tag, controls, plan = RUNS.bench, watch) {
   const app = await launchGpui(exe, { project: dir, dataDir: freshDir() });
-  const hands = { drive, ping };
+  const hands = { drive, ping: plan.timed ? ping : async () => async () => 0 };
   try {
-    const idle = await smoothActions(app, hands, { state: "idle", controls });
+    const idle = plan.idle ? await smoothActions(app, hands, { state: "idle", controls }) : {};
+    await watch?.before(app);
     const run = await measureRun(app, {
       ...hands,
       runAll: controls.runAll,
-      during: () => smoothActions(app, hands, { state: "run", controls }),
+      during: async () => {
+        if (plan.hidden) await watch?.hidden(app);
+        return smoothActions(app, hands, { state: "run", controls, only: plan.run });
+      },
       startSampler: (pid) => {
-        const sampler = startSampler(pid);
+        const sampler = startSampler(pid, undefined, watch?.sample);
         live.add(sampler);
         const stop = () => sampler.stop().finally(() => live.delete(sampler));
         return { ready: sampler.ready, stop };
@@ -298,6 +333,7 @@ async function interactiveGpui(exe, { dir }, tag, controls) {
       alive: isAlive,
       limitMs: RUN_LIMIT_MS,
     });
+    await watch?.after(app, newestEventsFile(app.dataDir, dir), app.probes.all);
     return Object.fromEntries(Object.entries({ ...idle, ...run }).map(([id, v]) => [id + tag, v]));
   } finally {
     await halt(app);
@@ -475,20 +511,22 @@ async function treeRows(/** @type {Page} */ page, /** @type {number} */ expected
  * never got to start reads null. `index` is the test row to select, one that is not selected already, or the click
  * would time nothing.
  * @param {Page} page
- * @param {{ state: "idle" | "run", index: number, total: number }} opts `total` is the tree's rows with its folders and first feature open.
+ * @param {{ state: "idle" | "run", index: number, total: number, plan?: import("./split.mjs").Plan }} opts `total` is the tree's rows with its folders and first feature open; `plan` a split's.
  * @returns {Promise<Values>}
  */
-async function smoothProbes(page, { state, index, total }) {
+async function smoothProbes(page, { state, index, total, plan = RUNS.bench }) {
   /** @type {Values} */
   const got = {};
   for (const action of ["select", "expand", "http"]) got[`smooth.${action}.${state}.paint`] = null;
   for (const action of ["select", "expand", "http", "scroll"])
     got[`smooth.${action}.${state}.frame`] = null;
-  const going = async () => state === "idle" || (await outcome(page)).startsWith("Running");
+  const going = async (/** @type {import("./split.mjs").Action} */ action) =>
+    state === "idle" || (plan.run.includes(action) && (await outcome(page)).startsWith("Running"));
   const timed = async (
     /** @type {string} */ action,
     /** @type {() => Promise<number | null>} */ act,
   ) => {
+    if (!plan.timed) return void (await act());
     /** @type {number | null} */
     let paint = null;
     const { frameMs } = await framesDuring(page, async () => {
@@ -500,15 +538,15 @@ async function smoothProbes(page, { state, index, total }) {
   };
 
   const row = { sel: TEST_ROWS, index };
-  if (await going())
+  if (await going("select"))
     await timed("select", () => clickToPaint(page, { ...row, label: true }, selected(row)));
-  if (await going()) {
+  if (await going("expand")) {
     const toggle = { sel: `${TOP} button` };
     await clickToPaint(page, toggle, { rows: "tree", under: 10 });
     await timed("expand", () => clickToPaint(page, toggle, { rows: "tree", atLeast: total }));
   }
-  if (await going()) got[`smooth.scroll.${state}.frame`] = (await scrollTree(page)).frameMs;
-  if (await going()) {
+  if (await going("scroll")) got[`smooth.scroll.${state}.frame`] = (await scrollTree(page)).frameMs;
+  if (await going("http")) {
     await timed("http", () => clickToPaint(page, tab("http"), selected(tab("http"))));
     await clickToPaint(page, tab("console"), selected(tab("console")));
   }
@@ -518,13 +556,15 @@ async function smoothProbes(page, { state, index, total }) {
 /**
  * The Run group, the Smooth group and the Page group on one project: start with CDP, probe idle, Run all with the
  * sampler on and the same probes during it. A Run all that cannot be started reads null for every run figure (the
- * idle ones stand). `tag` suffixes every id (`@10k`).
+ * idle ones stand). `tag` suffixes every id (`@10k`). `plan` and `watch` are a split's, as for `interactiveGpui`.
  * @param {string} exe
  * @param {Project} project
  * @param {string} tag
+ * @param {import("./split.mjs").Plan} [plan]
+ * @param {ReturnType<typeof runWatch>} [watch]
  * @returns {Promise<Values>}
  */
-async function interactive(exe, { dir, rows }, tag) {
+async function interactive(exe, { dir, rows }, tag, plan = RUNS.bench, watch) {
   const app = await launch(exe, { project: dir, dataDir: freshDir(), cdp: true });
   /** @type {Values} */
   const out = {};
@@ -539,15 +579,17 @@ async function interactive(exe, { dir, rows }, tag) {
     await page.locator(`${NODE}[data-kind=feature]`).first().locator("button").nth(1).click();
     const total = await treeRows(page, rows + 1);
     await instrument(page); // before Run all: the watch on "Finished" starts here
-    for (const [id, v] of Object.entries(
-      await smoothProbes(page, { state: "idle", index: 4, total }),
-    ))
-      put(id, v);
+    if (plan.idle)
+      for (const [id, v] of Object.entries(
+        await smoothProbes(page, { state: "idle", index: 4, total, plan }),
+      ))
+        put(id, v);
     const open = await pageStats(cdp);
     put("page.nodes.open", open.nodes);
     put("page.heap.open", open.heapMB);
 
-    sampler = startSampler(app.pid);
+    await watch?.before(app);
+    sampler = startSampler(app.pid, undefined, watch?.sample);
     live.add(sampler);
     await sampler.ready; // its PowerShell is slow to start, and a run is short
     const clickedAt = Date.now();
@@ -562,16 +604,18 @@ async function interactive(exe, { dir, rows }, tag) {
     }
     // The same probes as idle, now while Karate runs; each one that cannot start before the run ends reads null.
     const probeAndWait = async () => {
+      if (plan.hidden) await watch?.hidden(app);
       for (const [id, v] of Object.entries(
-        await smoothProbes(page, { state: "run", index: 5, total }),
+        await smoothProbes(page, { state: "run", index: 5, total, plan }),
       ))
         put(id, v);
       await waitForOutcome(page, over, left());
     };
     const running = (await outcome(page)).startsWith("Running");
-    const frames = running
-      ? await framesDuring(page, probeAndWait)
-      : await probeAndWait().then(() => null);
+    const frames =
+      running && plan.timed
+        ? await framesDuring(page, probeAndWait)
+        : await probeAndWait().then(() => null);
     const end = await outcome(page);
     if (end !== "Finished") throw new Error(`Run all ended as "${end}", not Finished`);
     // The sampler ignores a root that exits mid-run and keeps its figures so far: that is not a measurement.
@@ -588,6 +632,7 @@ async function interactive(exe, { dir, rows }, tag) {
     const after = await pageStats(cdp);
     put("page.nodes.run", after.nodes);
     put("page.heap.run", after.heapMB);
+    await watch?.after(app, newestEventsFile(app.dataDir, dir));
     return out;
   } finally {
     if (sampler && live.has(sampler))
@@ -654,6 +699,400 @@ async function measureRound(exe, { small, large }, release, gpui = false, watch 
   return values;
 }
 
+/** The Java of each split run, by build and project: what the `java` split starts again. */
+const javas = new Map();
+
+/**
+ * What a split reads beside a run's figures, handed to `interactive` and `interactiveGpui`: each thread's CPU over the
+ * run, every sample of the sampler, what the run's Java says of its heap, what held Grace's thread, and how long the run
+ * took. `values` has them once `after` is done, `timeline` every sample.
+ * @param {string} key the build and project, for `javas`
+ * @param {import("./split.mjs").Plan} plan
+ */
+function runWatch(key, plan) {
+  /** @type {Values} */
+  const values = {};
+  /** @type {{ at: number, app: number[], java: number[], javas: number }[]} */
+  const timeline = [];
+  /** @type {ReturnType<typeof gcStats>} */
+  let java = null;
+  /** @type {Awaited<ReturnType<typeof threads>>} */
+  let was = [];
+  const put = (/** @type {string} */ group, /** @type {Record<string, number>} */ of) => {
+    for (const [id, v] of Object.entries(of)) values[`${group}.${id}`] = round1(v);
+  };
+  const javaNow = (/** @type {import("./system.mjs").Proc[]} */ procs) => {
+    const file = procs.find((p) => /^java\.exe$/i.test(p.name));
+    if (!file) return;
+    const dir = path.join(os.tmpdir(), `hsperfdata_${os.userInfo().username}`);
+    try {
+      java = gcStats(readFileSync(path.join(dir, String(file.id)))) ?? java;
+    } catch {
+      // not written yet, or gone with its Java: the last reading stands
+    }
+  };
+  return {
+    values,
+    timeline,
+    async before(/** @type {App} */ app) {
+      was = await threads(app.pid);
+      longest.length = 0;
+    },
+    sample(/** @type {import("./system.mjs").Proc[]} */ procs) {
+      const s = splitTree(procs);
+      timeline.push({
+        at: Date.now(),
+        app: [s.app.privateMB, s.app.cpuMs],
+        java: [s.java.privateMB, s.java.cpuMs],
+        javas: procs.filter((p) => /^java\.exe$/i.test(p.name)).length,
+      });
+      javaNow(procs);
+    },
+    /** What the run's Java said of its heap last. */
+    jvm() {
+      if (!java) return;
+      javas.set(key, java);
+      const { collections, gcMs, heapMB, metaspaceMB } = java;
+      put("jvm", { collections, gcMs, heapMB, metaspaceMB });
+    },
+    /** Minimises the window until the run's Java has come and gone: nothing is drawn meanwhile. */
+    async hidden(/** @type {App} */ app) {
+      const from = Date.now();
+      await drive(["show", String(app.pid), "minimised"]);
+      for (let ran = false; ; await sleep(250)) {
+        const last = timeline.at(-1);
+        if (last && last.at > from && last.javas) ran = true;
+        else if (ran) break;
+        if (Date.now() - from > RUN_LIMIT_MS) throw new Error("the run's Java never came and went");
+      }
+      await drive(["show", String(app.pid), "restored"]);
+    },
+    async after(
+      /** @type {App} */ app,
+      /** @type {string | null} */ eventsFile,
+      /** @type {import("./split.mjs").Mark[] | undefined} */ marks,
+    ) {
+      put("thread", threadCpu(was, await threads(app.pid)));
+      const times = eventsFile
+        ? [...readFileSync(eventsFile, "utf8").matchAll(/"timeStamp":(\d+)/g)].map((m) =>
+            Number(m[1]),
+          )
+        : [];
+      if (times.length) values["run.ms"] = Math.max(...times) - Math.min(...times);
+      this.jvm();
+      if (!marks) return;
+      const start = timeline[0]?.at ?? 0;
+      const ofRun = marks.filter((m) => m.ms >= start);
+      put("draw", drawing(ofRun));
+      // the actions' pings end in turn, the run's last
+      const names = [...plan.run, "run"];
+      if (longest.length === names.length)
+        for (const [i, { at, ms }] of longest.entries()) {
+          put(`held.${names[i]}`, { ms, ...held(marks, at, ms) });
+          values[`held.${names[i]}.after`] = at - start;
+        }
+    },
+  };
+}
+
+/** How long the paint split lets a window settle between two clicks. */
+const SETTLED_MS = 700;
+
+/**
+ * One click after another on a start of its own, idle then during Run all, each timed on two clocks at once: the app's
+ * own, as the bench reads it, and the screen's pixels (`grace-drive watch`), which mean the same for both apps.
+ * `<click>.handled` is from the input to the app taking it, `.own` what the bench reads as `.paint` (Electron Grace's from
+ * the click it takes, GPUI Grace's from the input), `.first` ADR 0035's end, `.screen` from the input to the pixels.
+ * `move` has the pointer jump to the control with the click, as the bench does; with `rest` it is there already.
+ * @param {string} exe
+ * @param {Project} project
+ * @param {import("./gpui.mjs").Controls | null} located null for Electron Grace
+ * @returns {Promise<Values>}
+ */
+async function paintSplit(exe, { dir, rows }, located) {
+  /** @type {Values} */
+  const out = {};
+  const app = located
+    ? await launchGpui(exe, { project: dir, dataDir: freshDir() })
+    : await launch(exe, { project: dir, dataDir: freshDir(), cdp: true });
+  try {
+    const gpui = located ? /** @type {Awaited<ReturnType<typeof startGpui>>} */ (app) : null;
+    const page = /** @type {Page} */ (app.page);
+    const click = (/** @type {{ x: number, y: number }} */ p) =>
+      drive(["click", String(app.pid), String(Math.round(p.x)), String(Math.round(p.y))]);
+    let controls = located;
+    if (gpui) await click(/** @type {NonNullable<typeof located>} */ (located).feature);
+    else {
+      await treeRows(page, rows);
+      await page.locator(`${NODE}[data-kind=feature]`).first().locator("button").nth(1).click();
+      await treeRows(page, rows + 1);
+      await instrument(page);
+      controls = await pageControls(app);
+    }
+    const c = /** @type {NonNullable<typeof located>} */ (controls);
+    const details = detailsRegion(c);
+    // the Console tab stops looking selected; its label never changes, which the HTTP tab's count does
+    const consoleTab = {
+      left: Math.round(c.console.x) - 20,
+      top: Math.round(c.console.y) - 6,
+      width: 40,
+      height: 12,
+    };
+    const timed = async (
+      /** @type {string} */ id,
+      /** @type {{ x: number, y: number }} */ at,
+      /** @type {typeof details} */ area,
+      /** @type {"move" | "rest"} */ how,
+      /** @type {string} */ effect,
+      /** @type {any} */ done,
+    ) => {
+      await sleep(SETTLED_MS);
+      const from = gpui?.probes.all.length ?? 0;
+      if (!gpui) await page.evaluate((d) => void (/** @type {any} */ (window).bench.arm(d)), done);
+      const args = [at.x, at.y, area.left, area.top, area.width, area.height].map((n) =>
+        String(Math.round(n)),
+      );
+      const said = await drive(["watch", String(app.pid), ...args, how]);
+      const [sent, shown, step] = said.split(" ").map(Number);
+      out[`${id}.screen`] = shown - sent;
+      out[`${id}.step`] = step;
+      if (gpui) {
+        const took = await gpui.probes.next(effect, from, 30_000, `${id} changed nothing`);
+        const frame = await gpui.probes.next("frame", took.at + 1, 30_000, `${id} drew no frame`);
+        out[`${id}.handled`] = took.ms - sent;
+        out[`${id}.own`] = frame.ms - sent;
+        out[`${id}.first`] = (firstFrame(gpui.probes.all, from, sent) ?? NaN) - sent;
+        out[`${id}.framesBefore`] = gpui.probes.all
+          .slice(from, took.at)
+          .filter((m) => m.name === "frame" && m.ms >= sent).length;
+      } else {
+        const own = await page.evaluate(() => /** @type {any} */ (window).bench.armed);
+        out[`${id}.handled`] = own.at - sent;
+        out[`${id}.own`] = own.ms;
+      }
+    };
+    const select = (
+      /** @type {string} */ id,
+      /** @type {number} */ i,
+      /** @type {"move" | "rest"} */ how,
+    ) => timed(id, c.tests[i], details, how, "selected", selected({ sel: TEST_ROWS, index: i }));
+    const http = async (/** @type {string} */ id, /** @type {"move" | "rest"} */ how) => {
+      await timed(id, c.http, consoleTab, how, "panel_shown", selected(tab("http")));
+      await sleep(SETTLED_MS);
+      await click(c.console);
+    };
+    await select("select.first", 0, "move");
+    await select("select.second", 1, "move");
+    await select("select.again", 0, "move");
+    await select("select.rest", 1, "rest");
+    await select("select.restAgain", 0, "rest");
+    await http("http.first", "move");
+    await http("http.again", "move");
+    await http("http.rest", "rest");
+    await click(c.runAll);
+    for (
+      const until = Date.now() + RUN_START_MS;
+      newestEventsFile(app.dataDir, dir) === null;
+      await sleep(100)
+    )
+      if (Date.now() > until) throw new Error("Run all did not start");
+    await select("select.run", 1, "move");
+    await http("http.run", "move");
+    if (gpui) checkNoA11y(gpui);
+    return out;
+  } finally {
+    await halt(app);
+  }
+}
+
+/**
+ * Where Electron Grace's controls are on the screen, as `locateControls` gives GPUI Grace's: read from the page, whose
+ * place on the screen a real pointer event tells.
+ * @returns {Promise<import("./gpui.mjs").Controls>}
+ */
+async function pageControls(/** @type {App} */ app) {
+  const page = /** @type {Page} */ (app.page);
+  await page.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    w.benchAt = new Promise((resolve) =>
+      addEventListener(
+        "mousedown",
+        (e) => resolve([e.screenX - e.clientX, e.screenY - e.clientY]),
+        {
+          capture: true,
+          once: true,
+        },
+      ),
+    );
+  });
+  // on the empty details pane, where a click does nothing
+  await drive(["click", String(app.pid), String(windowAt.x + 700), String(windowAt.y + 300)]);
+  return page.evaluate(
+    async ([tests, top, tree]) => {
+      const [dx, dy] = await /** @type {any} */ (window).benchAt;
+      const at = (/** @type {Element | null | undefined} */ el) => {
+        if (!el) throw new Error("a control is not on the page");
+        const r = el.getBoundingClientRect();
+        return { x: dx + r.x + r.width / 2, y: dy + r.y + r.height / 2 };
+      };
+      const one = (/** @type {string} */ sel) => at(document.querySelector(sel));
+      const rows = [...document.querySelectorAll(tests)].sort(
+        (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
+      );
+      return {
+        runAll: one("[data-testid=run-all-button]"),
+        feature: one("[data-testid=tree-node][data-kind=feature] button"),
+        folder: one(`${top} button`),
+        tests: [at(rows[0]), at(rows[1])],
+        tree: at(document.querySelector(tree)?.parentElement),
+        http: one("[data-testid=tab-http]"),
+        console: one("[data-testid=tab-console]"),
+      };
+    },
+    [TEST_ROWS, TOP, TREE],
+  );
+}
+
+/** GPUI Grace's four actions idle, with a process on every core at Java's priority: what the machine's load adds. */
+async function loadSplit(
+  /** @type {string} */ exe,
+  /** @type {Project} */ { dir },
+  /** @type {import("./gpui.mjs").Controls} */ controls,
+) {
+  const app = await launchGpui(exe, { project: dir, dataDir: freshDir() });
+  const burners = os
+    .cpus()
+    .map(() =>
+      spawn(process.execPath, ["-e", "for (;;);"], { stdio: "ignore", windowsHide: true }),
+    );
+  try {
+    for (const { pid } of burners)
+      if (pid) os.setPriority(pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+    await sleep(1000);
+    return await smoothActions(app, { drive, ping }, { state: "idle", controls });
+  } finally {
+    for (const b of burners) b.kill();
+    await halt(app);
+  }
+}
+
+/** The Java of the last run of `key` again, its command line the same but for the output folder, with no app beside it. */
+async function javaSplit(
+  /** @type {string} */ exe,
+  /** @type {Project} */ { dir },
+  /** @type {string} */ key,
+) {
+  const known = javas.get(key);
+  if (!known) throw new Error("the java split needs a run's split before it, on the same project");
+  const watch = runWatch(key, RUNS.quiet);
+  const args = javaArgs(known, freshDir());
+  const java = path.join(path.dirname(path.resolve(exe)), "resources", "jre", "bin", "java.exe");
+  const child = spawn(java, args, {
+    cwd: dir,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const over = once(child, "close");
+  child.stdout.resume();
+  child.stderr.resume();
+  if (child.pid === undefined) throw (await once(child, "error"))[0];
+  os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+  const sampler = startSampler(child.pid, undefined, watch.sample);
+  live.add(sampler);
+  try {
+    const started = Date.now();
+    await over;
+    const peaks = await sampler.stop();
+    watch.jvm();
+    return {
+      "run.memory.java": peaks.javaPeakMB,
+      "run.cpu.java": peaks.javaCpuMs,
+      "java.ms": Date.now() - started,
+      ...watch.values,
+    };
+  } finally {
+    live.delete(sampler);
+    child.kill();
+  }
+}
+
+/**
+ * `--split`: each round does every split on each build in turn, the builds' order flipping as in the bench. The first
+ * round, of the first split alone, is the warm-up. A split that fails is logged, reads nothing and fails the bench at the
+ * end, but the others go on: a run takes an hour of a machine.
+ * @param {string} list
+ * @param {{ a: { label: string, exe: string } | null, b: { label: string, exe: string } }} builds
+ * @param {{ small: Project, large: Project | null }} projects
+ * @param {number} rounds
+ * @param {string} outDir
+ */
+async function splitBench(list, builds, projects, rounds, outDir) {
+  const splits = parseSplits(list);
+  /** @type {import("./split.mjs").Row[]} */
+  const rows = [];
+  const report = {
+    machine: machine(),
+    builds: { a: builds.a?.label ?? null, b: builds.b.label },
+    rows,
+  };
+  mkdirSync(outDir, { recursive: true });
+  const keys = builds.a ? /** @type {const} */ (["a", "b"]) : /** @type {const} */ (["b"]);
+  for (let round = 0; round <= rounds; round++)
+    for (const key of round % 2 ? keys : [...keys].reverse())
+      for (const { id, name, large } of round ? splits : splits.slice(0, 1)) {
+        const { exe } = /** @type {{ exe: string }} */ (builds[key]);
+        const gpui = isGpui(exe);
+        if (name === "load" && !gpui) continue; // its `.frame` is GPUI Grace's own
+        const project = /** @type {Project} */ (large ? projects.large : projects.small);
+        const of = `${key}${large ? "@10k" : ""}`;
+        const { load } = await waitForQuiet();
+        log(`round ${round} of ${rounds}, build ${key}, ${id}, machine load ${round1(load)}%`);
+        try {
+          const controls = gpui ? await locateOnce(exe, projects.small.dir) : null;
+          /** @type {Values} */
+          let values;
+          /** @type {ReturnType<typeof runWatch>["timeline"] | undefined} */
+          let timeline;
+          if (name === "paint") values = await paintSplit(exe, project, controls);
+          else if (name === "load")
+            values = await loadSplit(
+              exe,
+              project,
+              /** @type {NonNullable<typeof controls>} */ (controls),
+            );
+          else if (name === "java") values = await javaSplit(exe, project, of);
+          else {
+            const watch = runWatch(of, RUNS[name]);
+            const run = controls
+              ? await interactiveGpui(exe, project, "", controls, RUNS[name], watch)
+              : await interactive(exe, project, "", RUNS[name], watch);
+            values = { ...run, ...watch.values };
+            timeline = watch.timeline;
+          }
+          rows.push({
+            build: key,
+            split: id,
+            warmup: round === 0,
+            values,
+            ...(timeline && { timeline }),
+          });
+        } catch (e) {
+          console.error(
+            `split ${id} of build ${key} failed: ${/** @type {Error} */ (e).stack ?? e}`,
+          );
+          process.exitCode = 1;
+        }
+        // written each time: a run stopped half way keeps what it has
+        writeFileSync(
+          path.join(outDir, "split.json"),
+          JSON.stringify({ ...report, javas: Object.fromEntries(javas) }, null, 1) + "\n",
+        );
+      }
+  const table = splitTable(report);
+  writeFileSync(path.join(outDir, "bench.md"), table);
+  console.log(table);
+}
+
 /** A description of this machine for the table's header. */
 function machine() {
   const cpus = os.cpus();
@@ -683,6 +1122,7 @@ async function main() {
         "limits-from": { type: "string" },
         commit: { type: "string" },
         watch: { type: "boolean" },
+        split: { type: "string" },
       },
     }));
   } catch (e) {
@@ -725,6 +1165,12 @@ async function main() {
   };
   if (watch && Object.values(builds).some((build) => build && !isGpui(build.exe)))
     return usage("--watch is for GPUI builds");
+  if (args.split !== undefined)
+    try {
+      parseSplits(args.split);
+    } catch (e) {
+      return usage(/** @type {Error} */ (e).message);
+    }
   const outDir = path.resolve(String(args.out ?? "bench-out"));
   if (!watch && Object.values(builds).some((build) => build && isGpui(build.exe))) buildDrive();
 
@@ -742,12 +1188,14 @@ async function main() {
   /** @type {{ small: Project, large: Project | null }} */
   const projects = {
     small: makeProject("tests-2000", 5),
-    large: release ? makeProject("tests-10000", 25) : null,
+    large: release || args.split?.includes("@10k") ? makeProject("tests-10000", 25) : null,
   };
   function makeProject(/** @type {string} */ name, /** @type {number} */ perModule) {
     const dir = path.join(/** @type {string} */ (workDir), name);
     return { dir, rows: writeBigProject(dir, perModule).rows };
   }
+
+  if (args.split !== undefined) return splitBench(args.split, builds, projects, rounds, outDir);
 
   const sizes = Object.fromEntries(
     Object.entries(builds)

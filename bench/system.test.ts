@@ -275,9 +275,12 @@ describe("startSampler", () => {
   it("reports the peak memory seen from one long-lived loop", { timeout: SLOW }, async () => {
     const child = await holder();
     try {
-      const peaks = await startSampler(child.pid!, 100).stop();
+      const seen: number[][] = [];
+      const sampler = startSampler(child.pid!, 100, (procs) => seen.push(procs.map((p) => p.id)));
+      const peaks = await sampler.stop();
       expect(peaks.appPeakMB).toBeGreaterThanOrEqual(190);
       expect(peaks.javaPeakMB).toBe(0);
+      expect(seen[0]).toEqual([child.pid]); // each sample's processes, for `bench.mjs --split`
     } finally {
       kill(child);
     }
@@ -384,6 +387,9 @@ describe("threads", () => {
         const all = await threads(child.pid!);
         expect(all.length).toBeGreaterThan(1);
         expect(all.every((t) => t.pid === child.pid && t.cs >= 0)).toBe(true);
+        // the CPU, the name a thread gave itself and the kind of process, for `bench.mjs --split`
+        expect(all.reduce((n, t) => n + t.cpu, 0)).toBeGreaterThan(0);
+        expect(all.every((t) => typeof t.name === "string" && t.proc === "app")).toBe(true);
         // node starts its threads in its own exe or in ntdll and the C runtime
         expect(
           all.some((t) => /^(node\.exe|ntdll\.dll|ucrtbase\.dll|kernel32\.dll)\+0x/i.test(t.start)),
@@ -400,7 +406,15 @@ describe("threads", () => {
 });
 
 describe("wakeups", () => {
-  const t = (pid: number, id: number, cs: number, start: string) => ({ pid, id, cs, start });
+  const t = (pid: number, id: number, cs: number, start: string) => ({
+    pid,
+    id,
+    cs,
+    start,
+    cpu: 0,
+    name: "",
+    proc: "app",
+  });
 
   it("gives the tree's context switches a second, the GPU driver's apart", () => {
     const before = [t(1, 1, 10, "Grace.exe+0x10"), t(1, 2, 100, "nvwgf2umx.dll+0x5")];
