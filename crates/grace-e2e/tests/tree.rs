@@ -2,10 +2,9 @@
 //! rows start open (TO-*). The scroll checks of `virtual.spec.ts` that read the DOM's pixels (a row's `top`, the
 //! scroller's `scrollTop`) are the headless tests' in `grace::tree`.
 //! They start the real app, so they are ignored by `cargo test --workspace`; `scripts/e2e-gpui.sh` runs them.
-use std::path::PathBuf;
 use std::time::Duration;
 
-use grace_e2e::{App, Key, Node, Role, project};
+use grace_e2e::{App, Key, Node, Role, many_features, project};
 use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -168,21 +167,6 @@ fn ctrl_enter_runs_the_focused_row() {
         "the run opened it: {}",
         tree.dump()
     );
-}
-
-/// A project of `features` features of one scenario each, in one folder.
-fn many_features(features: usize) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("grace-e2e-many-{}-{features}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("tests")).unwrap();
-    for i in 0..features {
-        std::fs::write(
-            dir.join("tests").join(format!("feature-{i:03}.feature")),
-            format!("Feature: feature {i}\n\nScenario: scenario {i}\n  * def x = {i}\n"),
-        )
-        .unwrap();
-    }
-    dir
 }
 
 /// The driver finds a node again by its path, so a press of a node read before the tree changed must fail, not land
