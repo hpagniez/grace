@@ -11,12 +11,13 @@
 // to measure does (exit 1). The windows open on the first screen that is not the main one, when there is one.
 // A GPUI build (ADR 0031; no resources/app.asar, or the empty one of ADR 0034) is started without Playwright
 // (gpui.mjs), with the 2,000-test project open as Electron Grace is, and read through its probes: the size, start, tree,
-// idle, wake-up and run measures, its minimised ones in every mode (migration guide R7). It is driven by real input from
-// grace-drive, built first with cargo; its Run all is located once per build, on a start that is never measured.
+// idle, wake-up, run and smooth measures, its minimised ones in every mode (migration guide R7, ADR 0035). It is driven
+// by real input from grace-drive, built first with cargo; its controls are located once per build, on a start that is
+// never measured.
 // `--watch`, for GPUI builds, takes the start and idle measures with watch mode on for that project
 // (docs/specs/2026-11-03-watch-mode.md, Cost).
 // `--limits-from` measures nothing: it turns the rounds of a release-mode bench.json of build B into bench/limits.json.
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -29,10 +30,19 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 import { writeBigProject } from "../e2e/big-project.ts";
 import { startApp, startTimes } from "./app.mjs";
-import { checkNoA11y, isGpui, measureRun, startGpui } from "./gpui.mjs";
+import {
+  checkNoA11y,
+  isGpui,
+  locateControls,
+  measureRun,
+  runHelper,
+  smoothActions,
+  startGpui,
+  startPing,
+} from "./gpui.mjs";
 import { judge, makeLimits } from "./judge.mjs";
 import { MEASURES, RUN_PHASE } from "./measures.mjs";
 import {
@@ -82,8 +92,6 @@ const RUN_LIMIT_MS = 30 * 60_000;
 const RUN_START_MS = 60_000;
 /** The helper that drives GPUI Grace's window (`crates/grace-e2e/src/bin/grace-drive.rs`), built by `buildDrive`. */
 const DRIVE = path.resolve(import.meta.dirname, "..", "target", "release", "grace-drive.exe");
-/** How long a locate start may wait for its accessibility client to show: GPUI redraws the window when one connects. */
-const A11Y_SHOWN_MS = 10_000;
 
 const NODE = "[data-testid=tree-node]";
 const TEST_ROWS = `${NODE}[data-kind=scenario], ${NODE}[data-kind=row]`;
@@ -227,73 +235,70 @@ function buildDrive() {
   if (!existsSync(DRIVE)) throw new Error(`${DRIVE} is missing after cargo build`);
 }
 
-/** Runs `grace-drive` with `args` and gives what it printed; rejects with what it said when it fails. */
-const drive = (/** @type {string[]} */ args) =>
-  promisify(execFile)(DRIVE, args, { encoding: "utf8", windowsHide: true, timeout: 180_000 }).then(
-    ({ stdout }) => stdout.trim(),
-    (e) => {
-      throw new Error(`grace-drive ${args[0]} failed: ${(e.stderr || e.message).trim()}`);
-    },
-  );
+const drive = (/** @type {string[]} */ args) => runHelper([DRIVE], args);
 
-/** Where `locate` found Run all, by build. */
+let pings = 0;
+/** Times the answers of the window of `pid` until what it gives is called, which gives the longest in ms. */
+async function ping(/** @type {number} */ pid) {
+  const stopFile = path.join(/** @type {string} */ (workDir), `ping-${++pings}`);
+  const helper = await startPing([DRIVE], pid, stopFile);
+  live.add(helper);
+  return () => helper.stop().finally(() => live.delete(helper));
+}
+
+/** Where `locate` found the controls, by build. */
 const located = new Map();
 
 /**
- * Where Run all is on `exe`'s window: read once per build through UI Automation, on a start of its own on the 2,000-test
- * project that is never measured, with the window where every measured start puts it. That start must print
- * `a11y_active`: it proves the probe that fails a measured round is there and works.
- * @returns {Promise<{ x: number, y: number }>}
+ * Where the controls the bench clicks are on `exe`'s window: read once per build (`gpui.mjs` `locateControls`), on a
+ * start of its own on the 2,000-test project that is never measured, with the window where every measured start puts it.
+ * @returns {Promise<import("./gpui.mjs").Controls>}
  */
-async function locateRunAll(/** @type {string} */ exe, /** @type {string} */ project) {
+async function locateOnce(/** @type {string} */ exe, /** @type {string} */ project) {
   const known = located.get(exe);
   if (known) return known;
   const app = await launchGpui(exe, { project, dataDir: freshDir() });
   try {
-    const r = JSON.parse(await drive(["locate", String(app.pid), "Button:Run all"]))[
-      "Button:Run all"
-    ];
-    await app.probes.waitFor("a11y_active", A11Y_SHOWN_MS).catch(() => {
-      throw new Error(
-        "the locate start, read through UI Automation, printed no a11y_active: the bench cannot tell a measured round with an accessibility client",
-      );
-    });
-    const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-    log(`Run all is at ${Math.round(at.x)}, ${Math.round(at.y)}`);
-    located.set(exe, at);
-    return at;
+    const controls = await locateControls(app, drive);
+    log(`the controls are at ${JSON.stringify(controls)}`);
+    located.set(exe, controls);
+    return controls;
   } finally {
     await halt(app);
   }
 }
 
 /**
- * The Run group on one project for a GPUI build: a start of its own with the tree shown, then Run all through a real
- * click with the sampler on (`gpui.mjs` `measureRun`). `tag` suffixes every id (`@10k`).
+ * The Run and Smooth groups on one project for a GPUI build, as `interactive` takes them of Electron Grace: a start of
+ * its own with the tree shown, the actions idle, then Run all with the sampler on and the same actions during it
+ * (`gpui.mjs` `smoothActions`, `measureRun`). `tag` suffixes every id (`@10k`).
  * @param {string} exe
  * @param {Project} project
  * @param {string} tag
- * @param {{ x: number, y: number }} runAll
+ * @param {import("./gpui.mjs").Controls} controls
  * @returns {Promise<Values>}
  */
-async function interactiveGpui(exe, { dir }, tag, runAll) {
+async function interactiveGpui(exe, { dir }, tag, controls) {
   const app = await launchGpui(exe, { project: dir, dataDir: freshDir() });
+  const hands = { drive, ping };
   try {
-    const got = await measureRun(app, {
-      runAll,
+    const idle = await smoothActions(app, hands, { state: "idle", controls });
+    const run = await measureRun(app, {
+      ...hands,
+      runAll: controls.runAll,
+      during: () => smoothActions(app, hands, { state: "run", controls }),
       startSampler: (pid) => {
         const sampler = startSampler(pid);
         live.add(sampler);
         const stop = () => sampler.stop().finally(() => live.delete(sampler));
         return { ready: sampler.ready, stop };
       },
-      drive,
       eventsFile: () => newestEventsFile(app.dataDir, dir),
       lastExit: lastTestExit,
       alive: isAlive,
       limitMs: RUN_LIMIT_MS,
     });
-    return Object.fromEntries(Object.entries(got).map(([id, v]) => [id + tag, v]));
+    return Object.fromEntries(Object.entries({ ...idle, ...run }).map(([id, v]) => [id + tag, v]));
   } finally {
     await halt(app);
   }
@@ -636,12 +641,12 @@ async function measureRound(exe, { small, large }, release, gpui = false, watch 
     if (dataDir) rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
   if (gpui) {
-    // the run measures only: the smooth ones come with the frame probe (P6 plan, slice 3), and the page ones are
-    // Electron Grace's. With watch mode on, the start and idle ones only
+    // no page measures, and no frame rate: they are Electron Grace's (ADR 0035). With watch mode on, the start and
+    // idle ones only
     if (watch) return values;
-    const runAll = await locateRunAll(exe, small.dir);
-    Object.assign(values, await interactiveGpui(exe, small, "", runAll));
-    if (large) Object.assign(values, await interactiveGpui(exe, large, "@10k", runAll));
+    const controls = await locateOnce(exe, small.dir);
+    Object.assign(values, await interactiveGpui(exe, small, "", controls));
+    if (large) Object.assign(values, await interactiveGpui(exe, large, "@10k", controls));
     return values;
   }
   Object.assign(values, await interactive(exe, small, ""));
@@ -771,7 +776,7 @@ async function main() {
     );
     const started = Date.now();
     const gpui = isGpui(builds[key].exe);
-    if (gpui) log(`build ${key} is GPUI Grace: no smooth or page measures yet`);
+    if (gpui) log(`build ${key} is GPUI Grace: no page measures or frame rate (ADR 0035)`);
     const values = {
       ...sizes[key],
       ...(await measureRound(builds[key].exe, projects, release, gpui, watch)),
