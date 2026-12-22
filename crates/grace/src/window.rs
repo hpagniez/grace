@@ -317,6 +317,11 @@ impl Render for GraceWindow {
             self.a11y_probed = true;
             probe::mark("a11y_active");
         }
+        // every draw renders this view, which nothing caches: the mark runs at the end of the update that draws and
+        // presents the frame, so it asks for no frame of its own, as `on_next_frame` would
+        if probe::on() {
+            cx.defer(|_| probe::mark("frame"));
+        }
         if !self.painted {
             self.painted = true;
             if probe::on() {
@@ -861,6 +866,40 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    /// The bench's `smooth.*.paint` (P6 plan, slice 3): `frame` once per frame drawn, and only with the probe on.
+    #[gpui::test]
+    fn the_probe_marks_each_frame_drawn_and_asks_for_none(cx: &mut TestAppContext) {
+        use crate::probe::testing::{marks, set_on};
+        cx.update(crate::init);
+        let window = cx.add_window(|_, cx| GraceWindow::new(cx));
+        cx.run_until_parked();
+        let frame = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap()
+        };
+        set_on(false);
+        let asked = frame(cx);
+        assert!(marks().is_empty());
+        set_on(true);
+        assert_eq!(frame(cx), asked, "the probe asks for no next frame");
+        assert_eq!(marks(), ["frame"]);
+        frame(cx);
+        assert_eq!(marks(), ["frame", "frame"]);
+        // nothing changed: nothing drawn, nothing marked
+        window.update(cx, |_, _, _| ()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(marks(), ["frame", "frame"]);
+        set_on(false);
     }
 
     fn state(x: f64, y: f64, width: f64, height: f64, maximized: bool) -> WindowState {

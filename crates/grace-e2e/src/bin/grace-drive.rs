@@ -4,9 +4,14 @@
 //!   grace-drive locate <pid> <Role:Name>...   the controls' rectangles, as one JSON object, read through UI Automation
 //!   grace-drive click <pid> <x> <y>           a real click at a point of the window, and the Unix ms it was sent
 //!   grace-drive key <pid> <key>               a real key press to the window, and the Unix ms it was sent
+//!   grace-drive wheel <pid> <x> <y> <notches> the mouse wheel turned at a point, down when negative, and the Unix ms
+//!                                             the first notch was sent
+//!   grace-drive ping <pid> <stop file>        how long the window's thread takes to answer: `pinging` once it does,
+//!                                             then the longest answer in ms, once the stop file is there
 //!
 //! `locate` makes Grace an accessibility client's: its views then draw without their cache, so the bench runs it on
-//! a start of its own that it never measures. `click` and `key` send input with `SendInput` and never ask UI Automation.
+//! a start of its own that it never measures. The others never ask UI Automation: `click`, `key` and `wheel` send input
+//! with `SendInput`, and `ping` sends the window `WM_NULL`, which it answers and does nothing for (ADR 0035).
 use std::process::ExitCode;
 
 /// What the bench asked for.
@@ -16,9 +21,12 @@ enum Command {
     Locate { pid: u32, controls: Vec<(String, String)> },
     Click { pid: u32, x: i32, y: i32 },
     Key { pid: u32, key: String },
+    Wheel { pid: u32, x: i32, y: i32, notches: i32 },
+    Ping { pid: u32, stop: std::path::PathBuf },
 }
 
-const USAGE: &str = "usage: grace-drive locate <pid> <Role:Name>... | click <pid> <x> <y> | key <pid> <key>";
+const USAGE: &str = "usage: grace-drive locate <pid> <Role:Name>... | click <pid> <x> <y> | key <pid> <key> | \
+                     wheel <pid> <x> <y> <notches> | ping <pid> <stop file>";
 
 fn parse(args: &[String]) -> Result<Command, String> {
     fn num<T: std::str::FromStr>(what: &str, s: Option<&String>) -> Result<T, String> {
@@ -44,6 +52,16 @@ fn parse(args: &[String]) -> Result<Command, String> {
         Some("key") if args.len() == 3 => Ok(Command::Key {
             pid,
             key: args[2].clone(),
+        }),
+        Some("wheel") if args.len() == 5 => Ok(Command::Wheel {
+            pid,
+            x: num("x", args.get(2))?,
+            y: num("y", args.get(3))?,
+            notches: num("the notches", args.get(4))?,
+        }),
+        Some("ping") if args.len() == 3 => Ok(Command::Ping {
+            pid,
+            stop: (&args[2]).into(),
         }),
         _ => Err(USAGE.into()),
     }
@@ -76,16 +94,18 @@ mod win {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use grace_e2e::{Node, Rect};
-    use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+    use windows::Win32::Foundation::{ERROR_TIMEOUT, HWND, LPARAM, POINT, WPARAM};
     use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-        KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_DOWN, VK_END,
-        VK_ESCAPE, VK_F5, VK_F24, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+        KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+        VIRTUAL_KEY, VK_DOWN, VK_END, VK_ESCAPE, VK_F5, VK_F24, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
+        VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-        IsWindowVisible, SetCursorPos, SetForegroundWindow, WindowFromPoint,
+        IsWindowVisible, SMTO_NORMAL, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, WHEEL_DELTA, WM_NULL,
+        WindowFromPoint,
     };
     use windows::core::BOOL;
 
@@ -93,6 +113,12 @@ mod win {
 
     /// How long `locate` waits for the controls: the tree comes once the project's dry run is over.
     const LOCATE_WAIT: Duration = Duration::from_secs(120);
+    /// The time between two notches of `wheel`, as the bench turns Electron Grace's (`bench/probes.mjs`).
+    const NOTCH: Duration = Duration::from_millis(16);
+    /// `ping` asks this long after each answer, as the P2 exit check did.
+    const PING_EVERY: Duration = Duration::from_millis(5);
+    /// A question not answered in this long counts as that long, and `ping` asks again.
+    const PING_LIMIT_MS: u32 = 20_000;
 
     pub fn run(command: Command) -> Result<String, String> {
         // the same pixels as UI Automation's rectangles and `SetCursorPos`, on any screen and scale
@@ -100,30 +126,71 @@ mod win {
         let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         match command {
             Command::Locate { pid, controls } => locate(pid, &controls),
-            Command::Click { pid, x, y } => {
-                to_foreground(pid)?;
-                let point = POINT { x, y };
-                // SAFETY: plain calls on a point and the handle they return
-                if owner(unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) }) != pid {
-                    return Err(format!("({x}, {y}) is not on process {pid}'s window"));
+            Command::Click { pid, x, y } => at_point(pid, x, y, || {
+                send(&[mouse(MOUSEEVENTF_LEFTDOWN, 0), mouse(MOUSEEVENTF_LEFTUP, 0)])
+            }),
+            Command::Wheel { pid, x, y, notches } => at_point(pid, x, y, || {
+                let notch = [mouse(MOUSEEVENTF_WHEEL, notches.signum() * WHEEL_DELTA as i32)];
+                let sent = send(&notch)?;
+                for _ in 1..notches.unsigned_abs() {
+                    std::thread::sleep(NOTCH);
+                    send(&notch)?;
                 }
-                let mut was = POINT::default();
-                // SAFETY: plain calls; the first writes one POINT to the pointer it is given
-                unsafe { GetCursorPos(&mut was) }.map_err(|e| e.to_string())?;
-                unsafe { SetCursorPos(x, y) }.map_err(|e| e.to_string())?;
-                let sent = send(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)]);
-                // the pointer goes back where it was once Windows has taken the click at the point: left on the
-                // control, it would hover it through the measured starts that follow
-                std::thread::sleep(Duration::from_millis(100));
-                // SAFETY: a plain call
-                unsafe { SetCursorPos(was.x, was.y) }.map_err(|e| e.to_string())?;
-                sent
-            }
+                Ok(sent)
+            }),
+            Command::Ping { pid, stop } => ping(window(pid)?, &stop),
             Command::Key { pid, key } => {
                 let vk = virtual_key(&key).ok_or_else(|| format!("no such key: {key:?}"))?;
                 to_foreground(pid)?;
                 send(&[keyboard(vk, false), keyboard(vk, true)])
             }
+        }
+    }
+
+    /// Does `input` with the pointer at a point of the window, which comes to the foreground first.
+    fn at_point(pid: u32, x: i32, y: i32, input: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+        to_foreground(pid)?;
+        // SAFETY: plain calls on a point and the handle they return
+        if owner(unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }) != pid {
+            return Err(format!("({x}, {y}) is not on process {pid}'s window"));
+        }
+        let mut was = POINT::default();
+        // SAFETY: plain calls; the first writes one POINT to the pointer it is given
+        unsafe { GetCursorPos(&mut was) }.map_err(|e| e.to_string())?;
+        unsafe { SetCursorPos(x, y) }.map_err(|e| e.to_string())?;
+        let sent = input();
+        // the pointer goes back where it was once Windows has taken the input at the point: left on the control, it
+        // would hover it through the measured starts that follow
+        std::thread::sleep(Duration::from_millis(100));
+        // SAFETY: a plain call
+        unsafe { SetCursorPos(was.x, was.y) }.map_err(|e| e.to_string())?;
+        sent
+    }
+
+    /// The longest the window's thread takes to answer `WM_NULL`, in ms, from now until `stop` is there. It ends with
+    /// an error once the window is gone, so a bench that died leaves no `ping` behind.
+    fn ping(hwnd: HWND, stop: &std::path::Path) -> Result<String, String> {
+        let mut longest = Duration::ZERO;
+        let mut first = true;
+        loop {
+            let asked = Instant::now();
+            // SAFETY: a plain call: the message carries nothing, and no answer is written anywhere
+            let answer =
+                unsafe { SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_NORMAL, PING_LIMIT_MS, None) };
+            if answer.0 == 0 {
+                let e = windows::core::Error::from_thread();
+                if e.code() != ERROR_TIMEOUT.to_hresult() {
+                    return Err(format!("the window is gone: {e}"));
+                }
+            }
+            longest = longest.max(asked.elapsed());
+            if std::mem::take(&mut first) {
+                println!("pinging");
+            }
+            if stop.exists() {
+                return Ok(format!("{:.0}", longest.as_secs_f64() * 1000.));
+            }
+            std::thread::sleep(PING_EVERY);
         }
     }
 
@@ -251,12 +318,14 @@ mod win {
         Ok(ms.to_string())
     }
 
-    fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS) -> INPUT {
+    /// A mouse event; `wheel` is how far a wheel's turned, 0 for a button.
+    fn mouse(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, wheel: i32) -> INPUT {
         INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
                 mi: MOUSEINPUT {
                     dwFlags: flags,
+                    mouseData: wheel as u32,
                     ..Default::default()
                 },
             },
@@ -295,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_three_commands() {
+    fn reads_the_commands() {
         assert_eq!(
             parse(&args(&["locate", "42", "Button:Run all", "Tree:Tests"])),
             Ok(Command::Locate {
@@ -318,6 +387,22 @@ mod tests {
                 key: "Enter".into()
             })
         );
+        assert_eq!(
+            parse(&args(&["wheel", "42", "-1200", "300", "-60"])),
+            Ok(Command::Wheel {
+                pid: 42,
+                x: -1200,
+                y: 300,
+                notches: -60
+            })
+        );
+        assert_eq!(
+            parse(&args(&["ping", "42", "C:/t/stop"])),
+            Ok(Command::Ping {
+                pid: 42,
+                stop: "C:/t/stop".into()
+            })
+        );
     }
 
     #[test]
@@ -329,7 +414,9 @@ mod tests {
             &["click", "42", "1"],
             &["click", "x", "1", "2"],
             &["key", "42"],
-            &["wheel", "42", "1"],
+            &["wheel", "42", "1", "2"],
+            &["wheel", "42", "1", "2", "down"],
+            &["ping", "42"],
         ] {
             assert!(parse(&args(bad)).is_err(), "{bad:?}");
         }

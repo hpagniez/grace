@@ -1150,4 +1150,41 @@ fn the_tree_marks_nothing_without_grace_probe(cx: &mut TestAppContext) {
     assert!(crate::probe::testing::marks().is_empty());
 }
 
+/// The bench's actions (P6 plan, slice 3): a mark each time one took effect, none for one that changed nothing, and none
+/// without the probe.
+#[gpui::test]
+fn the_probe_marks_what_an_action_changed(cx: &mut TestAppContext) {
+    use crate::probe::testing::{marks, set_on};
+    let names: Vec<String> = (0..200).map(|i| format!("f{i:03}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let actions = |h: &Harness, tree: &Entity<Tree>, cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            h.grace.update(cx, |g, cx| g.select("f:tests/f000.feature", cx));
+            h.grace
+                .update(cx, |g, cx| g.show_panel(grace_core::state::Panel::Http, cx));
+        }
+        toggle(tree, "f:tests/f000.feature", cx);
+        let at = cx.debug_bounds("tree").unwrap().center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-100.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    set_on(false);
+    let (h, mut vcx, tree) = setup(cx, state("/p", &names));
+    actions(&h, &tree, &mut vcx);
+    assert!(marks().is_empty());
+    let (h, mut vcx, tree) = setup(cx, state("/p", &names));
+    set_on(true);
+    actions(&h, &tree, &mut vcx);
+    let marks: Vec<_> = marks()
+        .into_iter()
+        .filter(|m| m != "frame" && m != "tree_shown")
+        .collect();
+    assert_eq!(marks, ["selected", "panel_shown", "toggled", "tree_scrolled"]);
+    set_on(false);
+}
+
 mod step_debugger;

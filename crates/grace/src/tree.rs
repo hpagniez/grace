@@ -105,6 +105,8 @@ pub struct Tree {
     menu: Option<RowMenu>,
     /// The bench's `tree_shown` is marked: once a start.
     probed: bool,
+    /// Where the list was scrolled when it last drew, for the bench's `tree_scrolled`.
+    probed_top: f32,
     _observe: Subscription,
 }
 
@@ -136,6 +138,7 @@ impl Tree {
             seen_filter: None,
             dotted: HashSet::new(),
             probed: false,
+            probed_top: 0.,
             dotted_from: (0, Vec::new()),
             reveal_selected: false,
             menu: None,
@@ -327,6 +330,7 @@ impl Tree {
         self.set_open(key, !open);
         let state = self.grace.read(cx).state.clone();
         self.build(&state);
+        probe::mark("toggled");
         cx.notify();
     }
 
@@ -669,6 +673,13 @@ impl Render for Tree {
         if probe::on() && !self.probed {
             self.probed = true;
             probe::mark("tree_shown");
+        }
+        if probe::on() {
+            let top = self.view().scroll_top;
+            if top != self.probed_top {
+                self.probed_top = top;
+                probe::mark("tree_scrolled");
+            }
         }
         let focused = self.focus.is_focused(window);
         let focus_key = self.focus_index(&state).map(|i| self.keys[i].clone());
