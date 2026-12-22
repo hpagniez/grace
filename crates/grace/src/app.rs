@@ -19,6 +19,7 @@ use grace_core::runner::{Runner, RunnerOptions};
 use grace_core::state::AppState;
 use grace_core::updates::SettingsPatch;
 
+use crate::probe;
 use crate::seams::Seams;
 
 /// What the window asks of the runner: `grace_core::runner::Runner`'s calls that the views make. A trait, so view
@@ -288,7 +289,7 @@ impl Grace {
                         grace.state_mut().reduce(e);
                         // the runner sends it once the watcher is on: `bench/gpui.mjs` waits for it under `--watch`
                         if matches!(e, AppEvent::Watch { on: true }) {
-                            crate::probe::mark("watch_on");
+                            probe::mark("watch_on");
                         }
                     }
                     cx.notify();
@@ -538,6 +539,9 @@ impl Grace {
 
     /// The tree's selection, which the details pane shows.
     pub fn select(&mut self, key: &str, cx: &mut Context<Self>) {
+        if probe::on() && self.state.selected.as_deref() != Some(key) {
+            probe::mark("selected");
+        }
         self.state_mut().select(key);
         cx.notify();
     }
@@ -552,6 +556,7 @@ impl Grace {
     pub fn show_panel(&mut self, panel: grace_core::state::Panel, cx: &mut Context<Self>) {
         if self.state.panel != panel {
             self.state_mut().show_panel(panel);
+            probe::mark("panel_shown");
             cx.notify();
         }
     }
