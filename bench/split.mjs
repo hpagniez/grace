@@ -36,8 +36,8 @@ export const RUNS = {
   "http-stay": { idle: true, run: ["http"], timed: true, stay: true },
 };
 /**
- * The splits that are not a run's: `paint`, one click timed by each app's own clock and by the screen's pixels; `load`,
- * GPUI Grace's idle actions with every core kept busy; `java`, the Java of the split before it, with no app.
+ * The splits that are not a run's. On GPUI Grace alone: `paint`, one click timed by its own marks and by the screen's
+ * pixels, and `load`, the idle actions with every core kept busy. On both: `java`, the Java of the split before it, with no app.
  */
 export const OTHERS = ["paint", "load", "java"];
 
@@ -227,7 +227,7 @@ export function javaArgs({ vmArgs, classPath, command }, outDir) {
 }
 
 /**
- * The details pane on the screen, from where the controls around it are: both apps lay the window out alike.
+ * The details pane on the screen, from where the controls around it are.
  * @param {Pick<import("./gpui.mjs").Controls, "runAll" | "folder" | "tree" | "console">} controls
  * @returns {Region}
  */

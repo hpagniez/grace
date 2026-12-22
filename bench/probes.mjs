@@ -110,29 +110,6 @@ export async function instrument(page) {
           await paint();
           return Math.round(performance.now() - t0);
         },
-        // The next click on the page, a real one, timed as `clickToPaint` times its own: `armed` gives when the page
-        // took it, in Unix ms, and the ms from there until `done` held and the frame after it is painted. For
-        // `bench.mjs --split`, which sets the page's clock beside the screen's.
-        arm(/** @type {any} */ done) {
-          w.bench.armed = new Promise((resolve) => {
-            let t0 = 0;
-            addEventListener("click", () => (t0 = performance.now()), {
-              capture: true,
-              once: true,
-            });
-            // last of the click's listeners, so `done` is looked at once the page has done its part
-            addEventListener(
-              "click",
-              async () => {
-                while (!holds(done)) await frame();
-                await paint();
-                const ms = Math.round(performance.now() - t0);
-                resolve({ at: Math.round(performance.timeOrigin + t0), ms });
-              },
-              { once: true },
-            );
-          });
-        },
         openFrames() {
           open++;
           if (!ticking) {

@@ -843,46 +843,28 @@ function runWatch(key, plan) {
   };
 }
 
-/** How long the paint split lets a window settle between two clicks. */
+/** How long the paint split lets the window settle between two clicks. */
 const SETTLED_MS = 700;
 
 /**
- * One click after another on a start of its own, idle then during Run all, each timed on two clocks at once: the app's
- * own, as the bench reads it, and the screen's pixels (`grace-drive watch`), which mean the same for both apps.
- * `<click>.handled` is from the input to the app taking it, `.own` what the bench reads as `.paint` (Electron Grace's from
- * the click it takes, GPUI Grace's from the input), `.first` ADR 0035's end, `.screen` from the input to the pixels.
- * `move` has the pointer jump to the control with the click, as the bench does; with `rest` it is there already.
+ * GPUI Grace's clicks one after another on a start of its own, idle then during Run all, each timed on two clocks at
+ * once: Grace's own marks, as the bench reads them, and the screen's pixels (`grace-drive watch`). From the input:
+ * `<click>.handled` to Grace taking it, `.own` to what the bench reads as `.paint`, `.first` to ADR 0035's end, `.screen`
+ * to the pixels; `.wait`, `.build` and `.present` are what `.own` is made of after `.handled`. With `move` the pointer
+ * jumps to the control with the click, as in the bench; with `rest` it is there already.
  * @param {string} exe
  * @param {Project} project
- * @param {import("./gpui.mjs").Controls | null} located null for Electron Grace
- * @param {string} outDir where a picture of a page that failed goes
+ * @param {import("./gpui.mjs").Controls} c
  * @returns {Promise<Values>}
  */
-async function paintSplit(exe, { dir, rows }, located, outDir) {
+async function paintSplit(exe, { dir }, c) {
   /** @type {Values} */
   const out = {};
-  const app = located
-    ? await launchGpui(exe, { project: dir, dataDir: freshDir() })
-    : await launch(exe, { project: dir, dataDir: freshDir(), cdp: true });
+  const app = await launchGpui(exe, { project: dir, dataDir: freshDir() });
   try {
-    const gpui = located ? /** @type {Awaited<ReturnType<typeof startGpui>>} */ (app) : null;
-    const page = /** @type {Page} */ (app.page);
+    const { probes } = app;
     const click = (/** @type {{ x: number, y: number }} */ p) =>
       drive(["click", String(app.pid), String(Math.round(p.x)), String(Math.round(p.y))]);
-    let controls = located;
-    if (gpui) await click(/** @type {NonNullable<typeof located>} */ (located).feature);
-    else {
-      await treeRows(page, rows);
-      // its chevron, as on GPUI Grace: a click on its name would select it, and fill the details pane. By name: the first
-      // on the page need not be the first in view, and a run opens feature-1, which would move the rows under it
-      await page
-        .getByRole("button", { name: "Expand feature-1.feature", exact: true })
-        .click({ timeout: 30_000 });
-      await treeRows(page, rows + 1);
-      await instrument(page);
-      controls = await pageControls(app);
-    }
-    const c = /** @type {NonNullable<typeof located>} */ (controls);
     const details = detailsRegion(c);
     // the Console tab stops looking selected; its label never changes, which the HTTP tab's count does
     const consoleTab = {
@@ -897,49 +879,42 @@ async function paintSplit(exe, { dir, rows }, located, outDir) {
       /** @type {typeof details} */ area,
       /** @type {"move" | "rest"} */ how,
       /** @type {string} */ effect,
-      /** @type {any} */ done,
     ) => {
       await sleep(SETTLED_MS);
-      const from = gpui?.probes.all.length ?? 0;
-      if (!gpui) await page.evaluate((d) => void (/** @type {any} */ (window).bench.arm(d)), done);
-      const args = [at.x, at.y, area.left, area.top, area.width, area.height].map((n) =>
-        String(Math.round(n)),
-      );
-      const said = await drive(["watch", String(app.pid), ...args, how]);
+      const from = probes.all.length;
+      const args = [at.x, at.y, area.left, area.top, area.width, area.height];
+      const said = await drive([
+        "watch",
+        String(app.pid),
+        ...args.map((n) => String(Math.round(n))),
+        how,
+      ]);
       const [sent, shown, step] = said.split(" ").map(Number);
-      out[`${id}.screen`] = shown - sent;
-      out[`${id}.step`] = step;
-      if (gpui) {
-        const took = await gpui.probes.next(effect, from, 30_000, `${id} changed nothing`);
-        const frame = await gpui.probes.next("frame", took.at + 1, 30_000, `${id} drew no frame`);
-        out[`${id}.handled`] = took.ms - sent;
-        out[`${id}.own`] = frame.ms - sent;
-        out[`${id}.first`] = (firstFrame(gpui.probes.all, from, sent) ?? NaN) - sent;
-        const [{ wait, build, present }] = answers(gpui.probes.all.slice(took.at));
-        Object.assign(out, {
-          [`${id}.wait`]: wait,
-          [`${id}.build`]: build,
-          [`${id}.present`]: present,
-        });
-        out[`${id}.framesBefore`] = gpui.probes.all
-          .slice(from, took.at)
-          .filter((m) => m.name === "frame" && m.ms >= sent).length;
-      } else {
-        const own = await page.evaluate(() => /** @type {any} */ (window).bench.armed);
-        out[`${id}.handled`] = own.at - sent;
-        out[`${id}.own`] = own.ms;
-      }
+      const took = await probes.next(effect, from, 30_000, `${id} changed nothing`);
+      const frame = await probes.next("frame", took.at + 1, 30_000, `${id} drew no frame`);
+      const [{ wait, build, present }] = answers(probes.all.slice(took.at));
+      Object.assign(out, {
+        [`${id}.screen`]: shown - sent,
+        [`${id}.step`]: step,
+        [`${id}.handled`]: took.ms - sent,
+        [`${id}.own`]: frame.ms - sent,
+        [`${id}.first`]: (firstFrame(probes.all, from, sent) ?? NaN) - sent,
+        [`${id}.wait`]: wait,
+        [`${id}.build`]: build,
+        [`${id}.present`]: present,
+      });
     };
     const select = (
       /** @type {string} */ id,
       /** @type {number} */ i,
       /** @type {"move" | "rest"} */ how,
-    ) => timed(id, c.tests[i], details, how, "selected", selected({ sel: TEST_ROWS, index: i }));
+    ) => timed(id, c.tests[i], details, how, "selected");
     const http = async (/** @type {string} */ id, /** @type {"move" | "rest"} */ how) => {
-      await timed(id, c.http, consoleTab, how, "panel_shown", selected(tab("http")));
+      await timed(id, c.http, consoleTab, how, "panel_shown");
       await sleep(SETTLED_MS);
       await click(c.console);
     };
+    await click(c.feature);
     await select("select.first", 0, "move");
     await select("select.second", 1, "move");
     await select("select.again", 0, "move");
@@ -949,71 +924,16 @@ async function paintSplit(exe, { dir, rows }, located, outDir) {
     await http("http.again", "move");
     await http("http.rest", "rest");
     await click(c.runAll);
-    for (
-      const until = Date.now() + RUN_START_MS;
-      newestEventsFile(app.dataDir, dir) === null;
-      await sleep(100)
-    )
+    const until = Date.now() + RUN_START_MS;
+    for (; newestEventsFile(app.dataDir, dir) === null; await sleep(100))
       if (Date.now() > until) throw new Error("Run all did not start");
     await select("select.run", 1, "move");
     await http("http.run", "move");
-    if (gpui) checkNoA11y(gpui);
+    checkNoA11y(app);
     return out;
-  } catch (e) {
-    // what the page looked like: the click may have been on something else
-    await app.page?.screenshot({ path: path.join(outDir, "paint-failed.png") }).catch(() => {});
-    throw e;
   } finally {
     await halt(app);
   }
-}
-
-/**
- * Where Electron Grace's controls are on the screen, as `locateControls` gives GPUI Grace's: read from the page, whose
- * place on the screen a real pointer event tells.
- * @returns {Promise<import("./gpui.mjs").Controls>}
- */
-async function pageControls(/** @type {App} */ app) {
-  const page = /** @type {Page} */ (app.page);
-  await page.evaluate(() => {
-    const w = /** @type {any} */ (window);
-    w.benchAt = new Promise((resolve) =>
-      addEventListener("wheel", (e) => resolve([e.screenX - e.clientX, e.screenY - e.clientY]), {
-        capture: true,
-        once: true,
-      }),
-    );
-  });
-  // a notch up over the tree, which is at its top: a real event that changes nothing
-  const over = [windowAt.x + 200, windowAt.y + 300].map(String);
-  await drive(["wheel", String(app.pid), ...over, "1"]);
-  return page.evaluate(
-    async ([tests, top, tree]) => {
-      const [dx, dy] = await /** @type {any} */ (window).benchAt;
-      const at = (/** @type {Element | null | undefined} */ el) => {
-        if (!el) throw new Error("a control is not on the page");
-        const r = el.getBoundingClientRect();
-        return { x: dx + r.x + r.width / 2, y: dy + r.y + r.height / 2 };
-      };
-      const one = (/** @type {string} */ sel) => at(document.querySelector(sel));
-      // a row's label takes the click; its tag chips, in its middle when the window is narrow, take none
-      const label = (/** @type {Element | undefined} */ row) =>
-        at([...(row?.querySelectorAll("button") ?? [])].find((b) => !b.hasAttribute("aria-label")));
-      const rows = [...document.querySelectorAll(tests)].sort(
-        (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
-      );
-      return {
-        runAll: one("[data-testid=run-all-button]"),
-        feature: one("[data-testid=tree-node][data-kind=feature] button"),
-        folder: one(`${top} button`),
-        tests: [label(rows[0]), label(rows[1])],
-        tree: at(document.querySelector(tree)?.parentElement),
-        http: one("[data-testid=tab-http]"),
-        console: one("[data-testid=tab-console]"),
-      };
-    },
-    [TEST_ROWS, TOP, TREE],
-  );
 }
 
 /** GPUI Grace's four actions idle, with a process on every core at Java's priority: what the machine's load adds. */
@@ -1105,7 +1025,7 @@ async function splitBench(list, builds, projects, rounds, outDir) {
       for (const { id, name, large } of round ? splits : splits.slice(0, 1)) {
         const { exe } = /** @type {{ exe: string }} */ (builds[key]);
         const gpui = isGpui(exe);
-        if (name === "load" && !gpui) continue; // its `.frame` is GPUI Grace's own
+        if (["load", "paint"].includes(name) && !gpui) continue; // they read GPUI Grace's own marks and answers
         const project = /** @type {Project} */ (large ? projects.large : projects.small);
         const of = `${key}${large ? "@10k" : ""}`;
         const { load } = await waitForQuiet();
@@ -1116,13 +1036,8 @@ async function splitBench(list, builds, projects, rounds, outDir) {
           let values;
           /** @type {ReturnType<typeof runWatch>["timeline"] | undefined} */
           let timeline;
-          if (name === "paint") values = await paintSplit(exe, project, controls, outDir);
-          else if (name === "load")
-            values = await loadSplit(
-              exe,
-              project,
-              /** @type {NonNullable<typeof controls>} */ (controls),
-            );
+          if (controls && name === "paint") values = await paintSplit(exe, project, controls);
+          else if (controls && name === "load") values = await loadSplit(exe, project, controls);
           else if (name === "java") values = await javaSplit(exe, project, of);
           else {
             const watch = runWatch(of, RUNS[name]);
