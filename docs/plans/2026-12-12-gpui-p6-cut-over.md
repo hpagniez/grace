@@ -1,7 +1,7 @@
 ---
 status: approved
 issue: 285
-summary: "GPUI phase 6 in ten slices: the bench measures and judges GPUI Grace, the cut-over's gates, the Electron app removed on develop, release 1.0.0-rc.10"
+summary: "GPUI phase 6 in eleven slices: the bench measures and judges GPUI Grace, the cut-over's gates, the Electron app removed on develop, release 1.0.0-rc.10"
 ---
 
 # Plan: GPUI migration, phase P6 the cut-over
@@ -56,13 +56,13 @@ The guide's R10, as changed above. Slice 6 records them in one check record; the
 |---|---|
 | R10.1 Every parity row ported or an accepted `n/a` | No `☐` row after slice 5; the record lists every `n/a` row with its reason, and the owner accepts the list |
 | R10.2 The whole e2e suite green three times running on Windows | Three `test.yml` runs by hand on one commit of `develop`, each started once the one before has ended (a second run on the same ref cancels the first), each green on its first attempt in GPUI Grace's Windows e2e step, with its commit recorded. A failed attempt, or a merge into `develop` between two runs, starts the count again; a failure gets an issue |
-| R10.3 The release benchmark against `1.0.0-rc.9` | Before the removal: slice 4's rehearsal on a GitHub VM, reported and not judged. Judged once, on the release branch (slice 10, answer 5): build A the released rc.9, build B the GPUI zip, on the reference machine, on the owner's go: pass, or a miss with an analysis and the owner's `Decision: go` |
+| R10.3 The release benchmark against `1.0.0-rc.9` | Before the removal: slice 4's rehearsal on a GitHub VM, reported and not judged, and the causes of its misses (slice 5b). Judged once, on the release branch (slice 10, answer 5): build A the released rc.9, build B the GPUI zip, on the reference machine, on the owner's go: pass, or a miss with an analysis and the owner's `Decision: go` |
 | R10.4 Update and rollback by hand | Met by the P5 exit record (answer 1) |
 | R10.5 Narrator reads the main flows | By hand on the reference machine, on the owner's go: open, run, read a failure, the HTTP list, settings |
 
 ## Slices
 
-One PR each, in this order, each `Part of #285`, each from the merged `develop`. Slices 1 to 5 change nothing a person using Electron Grace sees, and `develop` can still ship it after each. Slices 7 to 9 start only after slice 6's go. A slice ends when its rows are ticked with their proofs and the checks of its area pass: for Rust, those of [GPUI Grace's rules](../../.claude/rules/gpui.md), with the Windows run by hand (`gh workflow run test.yml --ref <branch>`); for the bench and the scripts, `npm run lint`, `npm run typecheck` and `npm test`.
+One PR each, in this order, each `Part of #285`, each from the merged `develop`. Slices 1 to 5 change nothing a person using Electron Grace sees, and `develop` can still ship it after each. Slice 5b, added by the owner on 2026-12-22 once slice 4's rehearsal read a miss, comes before slice 6. Slices 7 to 9 start only after slice 6's go. A slice ends when its rows are ticked with their proofs and the checks of its area pass: for Rust, those of [GPUI Grace's rules](../../.claude/rules/gpui.md), with the Windows run by hand (`gh workflow run test.yml --ref <branch>`); for the bench and the scripts, `npm run lint`, `npm run typecheck` and `npm test`.
 
 | Slice | What it does | Rows or checks that end it | Model |
 |---|---|---|---|
@@ -71,13 +71,14 @@ One PR each, in this order, each `Part of #285`, each from the merged `develop`.
 | 3 | The bench takes the smooth measures, and fails when it cannot measure | LF-01, LF-06, LF-07 | `opus` |
 | 4 | `perf` builds and measures GPUI Grace; a release benchmark rehearsed on CI | LF-09; the rehearsal's table | `opus` |
 | 5 | The en-US rows, the two secrets warnings | EN-01 to EN-04, `PropertiesDialog.test.tsx` | `sonnet` |
+| 5b | The causes of the rehearsal's misses: why GPUI Grace read worse than Electron Grace, row by row | A check record with a cause per row, each shown by a measured difference; an issue per cause that is Grace's | `opus` |
 | 6 | The gates | The check record with the owner's `Decision: go` | `sonnet` |
 | 7 | A tag builds GPUI Grace: `release.yml` and the release steps | `release.yml`'s run by hand | `opus` |
 | 8 | The Electron app removed | Every check green with `src/` and `e2e/` gone | `opus` |
 | 9 | The rules and the public docs, for one app | `cargo xtask check-rules`; the README's pictures | `sonnet` |
 | 10 | Release `1.0.0-rc.10` | The release's check record; the tag, by the owner | `sonnet` |
 
-Five slices are marked hard. Slices 1 and 3 add probes to the app's hot paths, the frame loop among them, that must cost one check when off, and drive a real window from Node through a helper without changing what they measure; a wrong measure there decides the release. Slice 4 changes a workflow every PR waits for, which can only be tried by its own runs. Slice 7 changes what a tag publishes, and a tag cannot be tried. Slice 8 deletes most of the repository's JavaScript, and what it breaks shows only in the checks of other areas.
+Six slices are marked hard. Slices 1 and 3 add probes to the app's hot paths, the frame loop among them, that must cost one check when off, and drive a real window from Node through a helper without changing what they measure; a wrong measure there decides the release. Slice 4 changes a workflow every PR waits for, which can only be tried by its own runs. Slice 5b looks for causes no one knows yet, with measures only a CI VM can take, about an hour a run. Slice 7 changes what a tag publishes, and a tag cannot be tried. Slice 8 deletes most of the repository's JavaScript, and what it breaks shows only in the checks of other areas.
 
 ### How the bench drives GPUI Grace
 
@@ -138,13 +139,22 @@ The PR states what `perf` takes with a warm cache and without.
 1. EN-01 (the package holds one locale): a `package_gpui` test that the zip holds no `locales` folder and no `.pak` file. EN-02 (the contract does not change): the proofs P5's contract table names. EN-03 (Grace starts on a machine with another language): GPUI Grace reads no system locale for its text; a test that starts the app with another UI language set, where the system offers a way a test can use, else `n/a` with that reason. EN-04 (a file dialog keeps the machine's language): the dialog is Windows' own; `n/a` or by hand at the Narrator sitting, whichever the builder can prove.
 2. The Properties dialog's two warnings (secrets unavailable, secrets unreadable): a `screens` test for each, through a seam that makes the secret store fail, their names added to `screens.yml`'s steps, and the `screens` label on the PR. `screens.yml` builds the base with the PR's `screens.rs`: the seam is an environment value the base ignores, so the base compiles and only its two "before" pictures are missing. The owner judges the pictures; the row is ticked on his word.
 
+### Slice 5b: the causes of the rehearsal's misses
+
+Slice 4's rehearsal ([run 51074909206](https://github.com/hpagniez/grace/actions/runs/51074909206): `1.0.0-rc.9` and GPUI Grace on one GitHub VM) read `Result: miss`. A VM is not judged, but the judged run comes after the removal (slice 10), when a miss can only be repaired in GPUI Grace. This slice finds why before the gates. It fixes nothing.
+
+1. The rows. Worse than Electron Grace beyond the noise: `run.cpu.app` (2,000 tests: 5,063 to 5,547 ms against 2,469 to 3,047 ms; 10,000 tests: 14,688 to 15,688 ms against 20,094 to 21,938 ms), `smooth.select.idle.paint`, `smooth.select.run.paint`, `run.memory.java@10k`, `smooth.select.idle.paint@10k`. Above their limit where Electron Grace was within it: `smooth.http.run.paint`, `smooth.http.run.frame`, `smooth.scroll.run.frame`, `smooth.run.frame`, and three of the first five.
+2. How. Every comparison is two readings on one VM in one run (`cargo xtask bench-release`, slice 4), five rounds each. A cause is shown by a measured difference when one thing changes, never by elimination. What the slice needs to measure (an option of the bench or of `bench-release`, a probe that costs one check when off) is built test first, in its PR.
+3. What a cause must pass. For `run.cpu.app`, it explains both 1.9 times at 2,000 tests and 0.7 times at 10,000; the first split is the same run with no action and no ping, with the ping only, and with the actions only, which says whether the cost is the bench's or Grace's (slice 3 saw about 2 s more once the actions joined the run). For a `.paint` row, the difference of definition is ruled out first: slice 3's `.paint` ends at the first frame after Grace marks the effect, where [ADR 0035](../decisions/0035-judge-a-gpui-build-on-what-it-can-measure.md) says the first frame drawn after the input, and how Electron Grace's is taken is read from `bench/` and set beside it. A `.frame` row is read against its limit alone (ADR 0035). For `run.memory.java@10k`, the Java command line and what each app sends Karate are compared first.
+4. What ends it. A check record, `docs/checks/<date>-gpui-p6-rehearsal-misses.md`: for each row, the cause with its runs and figures, or "not found" with what was ruled out. A cause that is Grace's gets an issue with its measured size; a cause that is the bench's (a measure that does not read the same thing on the two apps) is named as such, with the correction proposed. Whether a cause blocks the go is the owner's, at slice 6.
+
 ### Slice 6: the gates
 
 A check record, `docs/checks/<date>-gpui-p6-gates.md`, docs only.
 
 1. R10.1: the audit of the parity file (no `☐`), and the table of every `n/a` row with its reason, for the owner to accept.
 2. R10.2: the three Windows runs, with their run numbers and counts.
-3. R10.3: slice 4's rehearsal, its table and what it cannot say; the judged run is slice 10's.
+3. R10.3: slice 4's rehearsal, its table and what it cannot say, and slice 5b's record of the causes with their issues; the judged run is slice 10's.
 4. R10.5: the session packages a test build and gives the owner the list of flows; the owner listens and says what Narrator read. About 15 minutes, on his go.
 5. The issues that block the go (question 2): #458 and #293 closed, #433 closed or decided by the owner on its numbers.
 6. The record ends with the owner's line: `Decision: go` or `Decision: no-go` for the cut-over.
@@ -255,6 +265,6 @@ The gates recorded with the owner's go; the release benchmark passed, or missed 
 ## Cost
 
 - **The app.** One check of `probe::on()` at each probe when the bench is not measuring; nothing else is added. Removing Electron changes nothing GPUI Grace does. Cost at idle: none.
-- **CI.** `perf` builds two Rust trees: most of an hour each cold, stated by slice 4 with a warm cache. `test.yml` loses the Electron unit halves and both e2e shards.
+- **CI.** `perf` builds two Rust trees: most of an hour each cold, stated by slice 4 with a warm cache. `test.yml` loses the Electron unit halves and both e2e shards. Slice 5b runs the rehearsal several times, about an hour of a Windows VM each, and states how many.
 - **The repository.** About 14,500 lines of TypeScript, the Playwright suite and most npm dependencies go. `@playwright/test` stays until the follow-up. Three licence texts are added.
 - **The owner's machine.** The Narrator check of about 15 minutes at the gates, one release benchmark of about an hour on the release branch, and, if he wants it, one update by hand after the release.
