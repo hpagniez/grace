@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+use grace_e2e::properties::{choose_scope, inside, open_properties, property};
 use grace_e2e::{App, Key, Node, Role, project};
 use serde_json::json;
 
@@ -455,6 +456,56 @@ fn screens_properties() {
     app.click(&value_box).unwrap();
     app.type_text("https://qa.example.test").unwrap();
     shot(&app, "properties");
+}
+
+/// The Properties dialog with no secret storage, the first of its two warnings (`GRACE_E2E_SECRETS`, which a build
+/// before it ignores).
+#[test]
+#[ignore = "takes screenshots; run with scripts/e2e-gpui.sh screens_"]
+fn screens_secrets_unavailable() {
+    secrets("unavailable", |app| {
+        app.wait_for("the warning", WAIT, |t| {
+            starting(t, "Secret storage is not available").is_some()
+        })
+        .unwrap();
+    });
+}
+
+/// The other: a saved secret that cannot be read. A build before the seam warns of Linux's missing storage here too.
+#[test]
+#[ignore = "takes screenshots; run with scripts/e2e-gpui.sh screens_"]
+fn screens_secrets_unreadable() {
+    secrets("unreadable", |app| {
+        choose_scope(app, "qa");
+        app.wait_for("the row says so", WAIT, |t| {
+            property(t, "api.token").is_some_and(|r| inside(r, "Can't be read, enter it again").is_some())
+        })
+        .unwrap();
+    });
+}
+
+/// The dialog of a project with a plain property and a saved secret in qa, its secret store failing as `store` says,
+/// saved as `secrets-<store>.png` once `reach` is done.
+fn secrets(store: &str, reach: impl Fn(&App)) {
+    let dir = project("env").unwrap();
+    let settings = json!({
+        "lastProject": dir.to_string_lossy(),
+        "projects": {
+            dir.to_string_lossy(): {
+                "env": "qa",
+                "properties": {
+                    "shared": [{ "name": "baseUrl", "value": "https://qa.example.test" }],
+                    "byEnv": { "qa": [{ "name": "api.token", "secret": "bm90LWEtcmVhbC1jaXBoZXJ0ZXh0" }] },
+                },
+            },
+        },
+    });
+    let app = App::launch_with_settings(&settings, &[("GRACE_E2E_SECRETS", store)]).unwrap();
+    app.wait_for("the tests found", WAIT, |t| starting(t, "tests ").is_some())
+        .unwrap();
+    open_properties(&app);
+    reach(&app);
+    shot(&app, &format!("secrets-{store}"));
 }
 
 #[test]

@@ -183,17 +183,53 @@ fn an_unreadable_secret_blocks_runs() {
     .unwrap();
 }
 
-/// EP-25 on Linux, which has no secret storage yet (guide R5.3): no row can become a secret, no file be imported
-#[cfg(not(windows))]
+/// EP-25 without secret storage, as on Linux (guide R5.3): no row can become a secret, no file be imported. The e2e
+/// build's failing store gives Windows the same.
 #[test]
 #[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
 fn without_secret_storage_no_secret_can_be_saved() {
-    let (_, app) = open_env(json!({}));
+    let dir = project("env").unwrap();
+    let settings = json!({ "lastProject": dir.to_string_lossy() });
+    let app = App::launch_with_settings(&settings, &[("GRACE_E2E_SECRETS", "unavailable")]).unwrap();
+    open_features(&app);
     open_properties(&app);
     app.wait_for("the warning", WAIT, |t| {
         named(t, "Secret storage is not available on this system").is_some()
     })
     .unwrap();
+}
+
+/// A storage that is there and cannot read a saved secret says so on its row, and nowhere that it is missing.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn a_secret_that_cannot_be_read_says_so_on_its_row_alone() {
+    let dir = project("env").unwrap();
+    let settings = json!({
+        "lastProject": dir.to_string_lossy(),
+        "projects": {
+            dir.to_string_lossy(): {
+                "env": "qa",
+                "properties": {
+                    "shared": [],
+                    "byEnv": { "qa": [{ "name": "api.token", "secret": "bm90LWEtcmVhbC1jaXBoZXJ0ZXh0" }] },
+                },
+            },
+        },
+    });
+    let app = App::launch_with_settings(&settings, &[("GRACE_E2E_SECRETS", "unreadable")]).unwrap();
+    open_features(&app);
+    open_properties(&app);
+    choose_scope(&app, "qa");
+    let tree = app
+        .wait_for("the row says so", WAIT, |t| {
+            property(t, "api.token").is_some_and(|r| inside(r, "Can't be read, enter it again").is_some())
+        })
+        .unwrap();
+    assert!(
+        named(&tree, "Secret storage is not available on this system").is_none(),
+        "{}",
+        tree.dump()
+    );
 }
 
 /// `openWithSecret`: the env project in qa with the secret api.token saved for it.
