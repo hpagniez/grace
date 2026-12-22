@@ -873,8 +873,11 @@ async function paintSplit(exe, { dir, rows }, located, outDir) {
     if (gpui) await click(/** @type {NonNullable<typeof located>} */ (located).feature);
     else {
       await treeRows(page, rows);
-      // its chevron, as on GPUI Grace: a click on its name would select it, and fill the details pane
-      await page.locator(`${NODE}[data-kind=feature]`).first().locator("button").first().click();
+      // its chevron, as on GPUI Grace: a click on its name would select it, and fill the details pane. By name: the first
+      // on the page need not be the first in view, and a run opens feature-1, which would move the rows under it
+      await page
+        .getByRole("button", { name: "Expand feature-1.feature", exact: true })
+        .click({ timeout: 30_000 });
       await treeRows(page, rows + 1);
       await instrument(page);
       controls = await pageControls(app);
@@ -993,6 +996,9 @@ async function pageControls(/** @type {App} */ app) {
         return { x: dx + r.x + r.width / 2, y: dy + r.y + r.height / 2 };
       };
       const one = (/** @type {string} */ sel) => at(document.querySelector(sel));
+      // a row's label takes the click; its tag chips, in its middle when the window is narrow, take none
+      const label = (/** @type {Element | undefined} */ row) =>
+        at([...(row?.querySelectorAll("button") ?? [])].find((b) => !b.hasAttribute("aria-label")));
       const rows = [...document.querySelectorAll(tests)].sort(
         (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
       );
@@ -1000,7 +1006,7 @@ async function pageControls(/** @type {App} */ app) {
         runAll: one("[data-testid=run-all-button]"),
         feature: one("[data-testid=tree-node][data-kind=feature] button"),
         folder: one(`${top} button`),
-        tests: [at(rows[0]), at(rows[1])],
+        tests: [label(rows[0]), label(rows[1])],
         tree: at(document.querySelector(tree)?.parentElement),
         http: one("[data-testid=tab-http]"),
         console: one("[data-testid=tab-console]"),
