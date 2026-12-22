@@ -183,14 +183,19 @@ fn an_unreadable_secret_blocks_runs() {
     .unwrap();
 }
 
-/// EP-25 without secret storage, as on Linux (guide R5.3): no row can become a secret, no file be imported. The e2e
-/// build's failing store gives Windows the same.
+/// EP-25 without secret storage (guide R5.3): no row can become a secret, no file be imported. Linux has none, so
+/// there the system's own store is under test; Windows has one, so the e2e build's failing store stands in.
 #[test]
 #[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
 fn without_secret_storage_no_secret_can_be_saved() {
     let dir = project("env").unwrap();
     let settings = json!({ "lastProject": dir.to_string_lossy() });
-    let app = App::launch_with_settings(&settings, &[("GRACE_E2E_SECRETS", "unavailable")]).unwrap();
+    let env: &[(&str, &str)] = if cfg!(windows) {
+        &[("GRACE_E2E_SECRETS", "unavailable")]
+    } else {
+        &[]
+    };
+    let app = App::launch_with_settings(&settings, env).unwrap();
     open_features(&app);
     open_properties(&app);
     app.wait_for("the warning", WAIT, |t| {
@@ -231,7 +236,7 @@ fn a_secret_that_cannot_be_read_says_so_on_its_row_alone() {
         tree.dump()
     );
     // The pointer off the qa tab: the next test's Grace opens this dialog under it, and on Windows a click there
-    // with no move first is lost.
+    // with no move first is lost (#477).
     app.hover(tree.find(&Role::Button, "Settings").unwrap()).unwrap();
 }
 
