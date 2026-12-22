@@ -4,7 +4,7 @@
 import { median } from "./stats.mjs";
 
 /** @typedef {{ name: string, ms: number }} Mark */
-/** @typedef {import("./system.mjs").Thread} Thread */
+/** @typedef {Required<import("./system.mjs").Thread>} Thread */
 /** @typedef {{ left: number, top: number, width: number, height: number }} Region */
 /** @typedef {"select" | "expand" | "scroll" | "http"} Action */
 /**

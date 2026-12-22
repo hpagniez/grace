@@ -29,7 +29,7 @@ Figures are medians of 5 rounds in ms, with the lowest and highest, unless they 
 
 ## The runs
 
-Each is `perf.yml`'s rehearsal by hand with `bench-args`, both apps on one VM in turns. `bench.mjs --split` does the bench's Run all again with one thing taken away or added; its splits are in `bench/split.mjs`. The warm-up is the first split alone, and the splits of a round always come in the same order.
+Each is `perf.yml`'s rehearsal by hand with `bench-args`, both apps on one VM in turns. `bench.mjs --split` does the bench's Run all again with one thing taken away or added; its splits are in `bench/split.mjs`. The warm-up is the first split alone, and the splits of a round always come in the same order. A split writes `split.json` and `split.md`, never over a bench's own `bench.json` and `bench.md` (in the runs below, before that, the table was `bench.md`).
 
 | Run | Rounds | What | Time |
 |---|---|---|---|
@@ -160,4 +160,4 @@ The limit, 281.3 MB, is inside that spread: Java alone read above it in 9 rounds
 - **Electron Grace's click on the screen's clock**, after three tries: the click landed on "Open in VS Code" by the script's own first step (read from the source, not seen), then on a row's tag chip, which takes no click (seen on a picture), then found no "Expand feature-1.feature" button by that name. It would settle the three select rows, idle and during a run, on one VM. To make it work: click the row's label button, and find the chevron through its row (`data-key`), not by its name. That half is no longer in the bench.
 - **Any of this on a machine with a graphics card**, or with more than four threads.
 - **Which threads** hold the cores in the stalls, and whether the pool's threads are the ones that draw.
-- **What the new marks cost** with the probe on, as it is in every measured round: two lines a frame and two a batch of events. PR 483's `perf` compares a build without them.
+- **What the splits' own marks cost**: two lines a frame and two a batch of events, in every GPUI Grace figure of runs 1 and 2. The rehearsal had none of them. Since then only `--split` asks for them (`GRACE_PROBE=split`), so `perf` and the release benchmark do not pay for them.

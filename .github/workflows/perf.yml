@@ -164,9 +164,10 @@ jobs:
         # unquoted: several arguments, none with a space inside
         run: cargo xtask bench-release 1.0.0-rc.9 $BENCH_ARGS
       # a bench that measured but could not stop an app exits 1 after writing the table: still show it
+      # bench.md, or a split's split.md
       - name: summary
-        if: ${{ !cancelled() && hashFiles('head/bench-out/bench.md') != '' }}
-        run: cat head/bench-out/bench.md >> "$GITHUB_STEP_SUMMARY"
+        if: ${{ !cancelled() && hashFiles('head/bench-out/*.md') != '' }}
+        run: cat head/bench-out/*.md >> "$GITHUB_STEP_SUMMARY"
       - name: comment
         if: ${{ !cancelled() && hashFiles('head/bench-out/bench.md') != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
         env:

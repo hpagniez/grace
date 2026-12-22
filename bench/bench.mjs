@@ -18,7 +18,9 @@
 // (docs/specs/2026-11-03-watch-mode.md, Cost).
 // `--split <names>` finds why a measure reads what it does, in place of the bench: each round does each named split of
 // Run all in turn on each build (split.mjs `RUNS` and `OTHERS`; `@10k` after a name for the 10,000-test project), and the
-// figures go to split.json and bench.md. It judges nothing, and with `--release` it takes that mode's 5 rounds.
+// figures go to split.json and split.md, never over a bench's own bench.json and bench.md. It judges nothing, and with
+// `--release` it takes that mode's 5 rounds. Only a split asks Grace for the marks that cost several lines a frame, and
+// `threads` for more than the wake-ups need.
 // `--limits-from` measures nothing: it turns the rounds of a release-mode bench.json of build B into bench/limits.json.
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -134,6 +136,8 @@ const live = new Set();
 const starting = new Set();
 /** @type {string | null} */
 let workDir = null;
+/** True for `--split`: Grace then prints the marks only a split reads. */
+let splitting = false;
 /** Where every window opens: chosen once per bench run, so each start draws on the same screen. */
 let windowAt = { x: 40, y: 40 };
 
@@ -230,6 +234,7 @@ async function launchGpui(
   try {
     const app = await startGpui(exe, {
       ...opts,
+      split: splitting,
       at: windowAt,
       onSpawn: (p) => starting.add((pid = p)),
     });
@@ -723,8 +728,10 @@ function runWatch(key, plan) {
   const timeline = [];
   /** @type {ReturnType<typeof gcStats>} */
   let java = null;
-  /** @type {Awaited<ReturnType<typeof threads>>} */
+  /** @type {import("./split.mjs").Thread[]} */
   let was = [];
+  const read = async (/** @type {App} */ app) =>
+    /** @type {import("./split.mjs").Thread[]} */ (await threads(app.pid, { split: true }));
   const put = (/** @type {string} */ group, /** @type {Record<string, number>} */ of) => {
     for (const [id, v] of Object.entries(of)) values[`${group}.${id}`] = round1(v);
   };
@@ -753,7 +760,7 @@ function runWatch(key, plan) {
     values,
     timeline,
     async before(/** @type {App} */ app) {
-      was = await threads(app.pid);
+      was = await read(app);
       longest.length = 0;
     },
     sample(/** @type {import("./system.mjs").Proc[]} */ procs) {
@@ -790,7 +797,7 @@ function runWatch(key, plan) {
       /** @type {string | null} */ eventsFile,
       /** @type {import("./split.mjs").Mark[] | undefined} */ marks,
     ) {
-      put("thread", threadCpu(was, await threads(app.pid)));
+      put("thread", threadCpu(was, await read(app)));
       const times = eventsFile
         ? [...readFileSync(eventsFile, "utf8").matchAll(/"timeStamp":(\d+)/g)].map((m) =>
             Number(m[1]),
@@ -1084,7 +1091,7 @@ async function splitBench(list, builds, projects, rounds, outDir) {
         );
       }
   const table = splitTable(report);
-  writeFileSync(path.join(outDir, "bench.md"), table);
+  writeFileSync(path.join(outDir, "split.md"), table);
   console.log(table);
 }
 
@@ -1162,7 +1169,7 @@ async function main() {
     return usage("--watch is for GPUI builds");
   if (args.split !== undefined)
     try {
-      parseSplits(args.split);
+      splitting = parseSplits(args.split).length > 0;
     } catch (e) {
       return usage(/** @type {Error} */ (e).message);
     }

@@ -408,6 +408,32 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
     );
   });
 
+  it("is asked for a split's marks only by a split", async () => {
+    const says = path.join(dir, "level.cjs");
+    writeFileSync(
+      says,
+      `for (const p of ["first_frame", "tree_shown", "asked_" + process.env.GRACE_PROBE]) console.error("PROBE " + p + " 1");
+      setInterval(() => {}, 1000);`,
+    );
+    for (const [split, asked] of [
+      [undefined, "asked_1"],
+      [true, "asked_split"],
+    ] as const) {
+      const dataDir = path.join(dir, `data-${asked}`);
+      const app = await startGpui(process.execPath, {
+        args: [says],
+        project: dir,
+        dataDir,
+        at,
+        split,
+      });
+      stop = () => app.stop();
+      await app.probes.waitFor(asked, 5000);
+      await stop();
+      stop = null;
+    }
+  });
+
   it("that dies first fails the start with its exit code", async () => {
     await expect(start(["3", "first_frame"])).rejects.toThrow(/exited \(3\)/);
   });

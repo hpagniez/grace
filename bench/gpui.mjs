@@ -207,13 +207,14 @@ export function checkNoA11y(app) {
  * too. Rejects when it cannot start, dies first, or is not ready in 2 minutes (3 with `watch`); whatever it started is
  * stopped then. The rest is as app.mjs `startApp`: `dataDir` is a fresh temp folder unless given, the window opens at
  * `at`, and `onSpawn` gets the pid as soon as the process exists. `paintMs` and `treeMs` are from the spawn; `probes`
- * goes on reading what Grace prints until it stops. `args` and `limitMs` are for the tests' stand-in for Grace.
+ * goes on reading what Grace prints until it stops. `split` asks Grace for the marks only `bench.mjs --split` reads.
+ * `args` and `limitMs` are for the tests' stand-in for Grace.
  * @param {string} exe
- * @param {{ project: string, at: Point, dataDir?: string, watch?: boolean, onSpawn?: (pid: number) => void, args?: string[], limitMs?: number }} opts
+ * @param {{ project: string, at: Point, dataDir?: string, watch?: boolean, split?: boolean, onSpawn?: (pid: number) => void, args?: string[], limitMs?: number }} opts
  * @returns {Promise<import("./app.mjs").App & { paintMs: number, treeMs: number, probes: ReturnType<typeof probeReader> }>}
  */
 export async function startGpui(exe, opts) {
-  const { project, at, dataDir, watch = false, onSpawn, args = [] } = opts;
+  const { project, at, dataDir, watch = false, split = false, onSpawn, args = [] } = opts;
   const { limitMs = watch ? WATCH_LIMIT_MS : START_LIMIT_MS } = opts;
   const dir = dataDir ?? mkdtempSync(path.join(tmpdir(), "grace-bench-"));
   mkdirSync(dir, { recursive: true });
@@ -221,7 +222,7 @@ export async function startGpui(exe, opts) {
   const t0 = Date.now();
   // No windowsHide: it would hide the app's window as well as a console.
   const child = spawn(exe, args, {
-    env: { ...process.env, GRACE_USER_DATA: dir, GRACE_PROBE: "1" },
+    env: { ...process.env, GRACE_USER_DATA: dir, GRACE_PROBE: split ? "split" : "1" },
     stdio: ["ignore", "ignore", "pipe"],
   });
   if (child.pid !== undefined) onSpawn?.(child.pid);

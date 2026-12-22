@@ -387,13 +387,27 @@ describe("threads", () => {
         const all = await threads(child.pid!);
         expect(all.length).toBeGreaterThan(1);
         expect(all.every((t) => t.pid === child.pid && t.cs >= 0)).toBe(true);
-        // the CPU, the name a thread gave itself and the kind of process, for `bench.mjs --split`
-        expect(all.reduce((n, t) => n + t.cpu, 0)).toBeGreaterThan(0);
-        expect(all.every((t) => typeof t.name === "string" && t.proc === "app")).toBe(true);
+        // nothing more: both readings of a round fall inside its `idle.cpu.minimised`
+        expect(Object.keys(all[0]).sort()).toEqual(["cs", "id", "pid", "start"]);
         // node starts its threads in its own exe or in ntdll and the C runtime
         expect(
           all.some((t) => /^(node\.exe|ntdll\.dll|ucrtbase\.dll|kernel32\.dll)\+0x/i.test(t.start)),
         ).toBe(true);
+      } finally {
+        kill(child);
+      }
+    },
+  );
+
+  it(
+    "reads each one's CPU, name and kind of process too when a split asks",
+    { timeout: SLOW },
+    async () => {
+      const child = await holder();
+      try {
+        const all = await threads(child.pid!, { split: true });
+        expect(all.reduce((n, t) => n + t.cpu!, 0)).toBeGreaterThan(0);
+        expect(all.every((t) => typeof t.name === "string" && t.proc === "app")).toBe(true);
       } finally {
         kill(child);
       }
@@ -406,15 +420,7 @@ describe("threads", () => {
 });
 
 describe("wakeups", () => {
-  const t = (pid: number, id: number, cs: number, start: string) => ({
-    pid,
-    id,
-    cs,
-    start,
-    cpu: 0,
-    name: "",
-    proc: "app",
-  });
+  const t = (pid: number, id: number, cs: number, start: string) => ({ pid, id, cs, start });
 
   it("gives the tree's context switches a second, the GPU driver's apart", () => {
     const before = [t(1, 1, 10, "Grace.exe+0x10"), t(1, 2, 100, "nvwgf2umx.dll+0x5")];

@@ -285,7 +285,7 @@ impl Grace {
                     batch.push(e);
                 }
                 // from here to `applied` the events hold the window's thread, what the views do about them included
-                probe::mark("apply");
+                probe::mark_split("apply");
                 let applied = this.update(cx, |grace, cx| {
                     for e in &batch {
                         grace.state_mut().reduce(e);
@@ -296,7 +296,7 @@ impl Grace {
                     }
                     cx.notify();
                 });
-                probe::mark("applied");
+                probe::mark_split("applied");
                 if applied.is_err() {
                     break; // the window is gone
                 }
@@ -1092,15 +1092,19 @@ mod tests {
 
     /// `bench.mjs --split`: what a batch of events holds the window's thread for, the views' answer to it included.
     #[gpui::test]
-    fn the_probe_marks_each_batch_of_events(cx: &mut TestAppContext) {
-        use crate::probe::testing::{marks, set_on};
+    fn a_splits_probe_marks_each_batch_of_events(cx: &mut TestAppContext) {
+        use crate::probe::testing::{marks, set_on, set_split};
         let (g, _, tx) = grace(cx);
         let _seen = cx.update(|cx| cx.observe(&g, |_, _| crate::probe::mark("seen")));
-        set_on(false);
+        set_on(true);
         tx.try_send(AppEvent::notice("one")).unwrap();
         cx.run_until_parked();
-        assert!(marks().is_empty());
-        set_on(true);
+        assert_eq!(
+            marks(),
+            ["seen"],
+            "only for a split: the bench's rounds do not pay for it"
+        );
+        set_split();
         cx.executor().advance_clock(crate::spin::TURN / crate::spin::STEPS);
         tx.try_send(AppEvent::notice("two")).unwrap();
         cx.run_until_parked();
