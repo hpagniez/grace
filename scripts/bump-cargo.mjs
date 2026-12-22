@@ -686,7 +686,7 @@ export async function mergeWhenGreen(
     wait = (ms) => new Promise((done) => setTimeout(done, ms)),
     now = Date.now,
     interval = 60_000,
-    timeout = 110 * 60_000,
+    timeout = 140 * 60_000,
   } = {},
 ) {
   const end = now() + timeout;

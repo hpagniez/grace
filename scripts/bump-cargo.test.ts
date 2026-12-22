@@ -501,4 +501,20 @@ describe("mergeWhenGreen", () => {
     expect(comment?.input).toContain("`test.yml`, `perf.yml` had not finished");
     expect(calls.some((c) => c.args[1] === "merge")).toBe(false);
   });
+
+  it("outwaits the workflows it starts, and cargo-updates outwaits it", async () => {
+    // the longest job of a workflow by hand; perf's rehearsal, the first number of its line, is no bump's
+    const longest = (workflow: string) =>
+      Math.max(
+        ...[
+          ...read(`.github/workflows/${workflow}`).matchAll(/timeout-minutes: .*?(\d+)( }})?$/gm),
+        ].map((m) => Number(m[1])),
+      );
+    const { run, calls } = gates(() => ({ "checks.yml": done("success") }));
+    await expect(mergeWhenGreen(350, SHA, { run, ...clock() })).rejects.toThrow("not merged");
+    const comment = calls.find((c) => c.args[1] === "comment");
+    const waits = Number(/after (\d+) minutes/.exec(comment?.input ?? "")?.[1]);
+    for (const workflow of GATES) expect(waits, workflow).toBeGreaterThan(longest(workflow));
+    expect(longest("cargo-updates.yml")).toBeGreaterThan(waits);
+  });
 });
