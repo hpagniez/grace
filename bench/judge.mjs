@@ -40,6 +40,10 @@ import { MEASURES } from "./measures.mjs";
 
 const AIMS = { paint: 100, frame: 50 };
 const MISSES = ["over limit", "worse", "not measured"];
+// Limits a decision record fixed (ADR 0031, 0035): `makeLimits` writes them as they are, whatever it measured.
+const FIXED = {
+  "idle.wakeups.minimised": { unit: "/s", limit: 5, noise: 1, aim: 5, machine: false },
+};
 
 /** Orders `ids` as the catalogue does; ids it does not know come last. */
 const inTableOrder = (ids) =>
@@ -133,6 +137,10 @@ export function makeLimits(report, meta) {
     if (reported) continue;
     const values = rounds.map((r) => r.values[id]).filter((v) => typeof v === "number");
     if (!values.length) continue;
+    if (FIXED[id]) {
+      measures[id] = FIXED[id];
+      continue;
+    }
     const mid = median(values);
     const spread = Math.max(...values) - Math.min(...values);
     const noise = Math.ceil(

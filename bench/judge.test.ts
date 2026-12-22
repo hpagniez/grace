@@ -384,10 +384,12 @@ describe("judge, Electron Grace (A) against GPUI Grace (B)", () => {
     expect(misses(over)).toEqual([id]);
   });
 
-  it("still compares a frame measure of two builds of one kind", () => {
+  it.each([false, true])("compares a frame measure of two builds with gpui %s", (gpui) => {
     const id = "smooth.run.frame";
-    const out = judge(report("release", { [id]: 100 }, { [id]: 10 }), limits({}));
-    expect(out.rows[0].verdict).toBe("worse");
+    const r = report("release", { [id]: 100 }, { [id]: 10 });
+    r.builds.a!.gpui = gpui;
+    r.builds.b.gpui = gpui;
+    expect(judge(r, limits({})).rows[0].verdict).toBe("worse");
   });
 });
 
@@ -420,6 +422,16 @@ describe("makeLimits", () => {
       ],
     };
     expect(makeLimits(r, meta).measures).toEqual({});
+  });
+
+  it("writes the wake-ups limit a decision fixed, whatever was measured", () => {
+    const id = "idle.wakeups.minimised";
+    const committed = JSON.parse(
+      readFileSync(path.join(import.meta.dirname, "limits.json"), "utf8"),
+    ) as ReturnType<typeof limits>;
+    const r = { ...report("release", {}), rounds: rounds(id, "b", [40, 41, 39]) };
+    expect(makeLimits(r, meta).measures[id]).toEqual(committed.measures[id]);
+    expect(committed.measures[id]).toMatchObject({ limit: 5, machine: false });
   });
 
   it("gives a size its spread as noise, at least 1 MB, with no 5% of the median", () => {
