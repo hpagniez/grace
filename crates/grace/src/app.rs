@@ -822,6 +822,15 @@ pub fn start_folder(data_dir: &Path) -> Option<PathBuf> {
     Path::new(&newest.path).parent().map(Path::to_path_buf)
 }
 
+/// The system's secret storage, or the e2e build's failing one when a test asks for it.
+fn secret_box() -> Arc<dyn grace_core::secrets::SecretBox> {
+    #[cfg(feature = "e2e")]
+    if let Some(failing) = crate::e2e::failing_secrets() {
+        return failing;
+    }
+    Arc::new(grace_core::secrets::os_secret_box())
+}
+
 /// A `Grace` with the app's runner, its events flowing into it.
 pub fn new_app(
     data_dir: PathBuf,
@@ -835,7 +844,7 @@ pub fn new_app(
     let mut options = RunnerOptions::new(
         data_dir.clone(),
         vendor,
-        Arc::new(grace_core::secrets::os_secret_box()),
+        secret_box(),
         Arc::new(move |e| {
             let _ = tx.try_send(e); // unbounded: fails only once the window is gone
         }),

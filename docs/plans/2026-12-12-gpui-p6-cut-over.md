@@ -230,6 +230,7 @@ Changes from Electron Grace's design or stock GPUI (guide R3.6). Each PR adds it
 | Module | Change | Why | Parity kept by |
 |---|---|---|---|
 | `patches` | A third patch to `gpui-pre-windows`, `gpui-pre-windows-clipboard-line-ends.patch`: the Windows clipboard write puts the text as given, where stock 0.3.14 turned every LF into CRLF | Copy as cURL must copy the body byte for byte ([#458](https://github.com/hpagniez/grace/issues/458)); every copy goes through that one write, Grace's seam and GPUI Kit's selection and inputs alike | The patched crate's `test_clipboard`, which reads the raw `CF_UNICODETEXT` back (`test.yml`, `rust`, Windows) |
+| `grace::init` | The layout is set left to right, where stock `gpui_base::init` takes its direction from the system's preferred language | Grace's words are English, and Electron Grace's page never mirrored; an Arabic or Hebrew Windows would have mirrored GPUI Grace (EN-03) | `grace::tests::the_layout_reads_left_to_right_whatever_the_machines_language` |
 
 ## Follow-ups, not P6
 

@@ -3,6 +3,8 @@
 //! `GRACE_E2E_VIEW=elements` opens a window with every shared element instead of Grace's view, so the tree check
 //! (guide R8.2), the press test and the tooltip tests (PU-19 to PU-21) have a subject before the real views are ported
 //! (phases P2 to P4).
+use std::sync::Arc;
+
 use gpui::accesskit::Role;
 use gpui::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
@@ -10,6 +12,7 @@ use gpui::{
 };
 use gpui_component::Disableable as _;
 use gpui_component::WindowExt as _;
+use grace_core::secrets::{SecretBox, SecretError};
 
 use crate::assets::Icon;
 use crate::elements::{ButtonKind, ButtonSize, MarkStatus, button, icon_button, status_mark};
@@ -318,5 +321,63 @@ pub fn progress_demo() -> Option<grace_core::model::updates::UpdateProgress> {
             error: "The download was damaged. Try again, or use the release page.".into(),
         }),
         _ => None,
+    }
+}
+
+/// `GRACE_E2E_SECRETS=unavailable` or `unreadable`: a secret store that fails, for the Properties dialog's two
+/// warnings. Any other value, or none, leaves the system's.
+pub fn failing_secrets() -> Option<Arc<dyn SecretBox>> {
+    failing_store(&std::env::var("GRACE_E2E_SECRETS").ok()?)
+}
+
+/// It protects nothing and reads nothing, so it cannot store a secret weakly; a release build has none of this file.
+struct FailingSecrets {
+    available: bool,
+}
+
+impl SecretBox for FailingSecrets {
+    fn available(&self) -> bool {
+        self.available
+    }
+
+    fn encrypt(&self, _: &str) -> Result<String, SecretError> {
+        Err(if self.available {
+            SecretError::Failed
+        } else {
+            SecretError::Unavailable
+        })
+    }
+
+    fn decrypt(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+fn failing_store(value: &str) -> Option<Arc<dyn SecretBox>> {
+    let available = match value {
+        "unavailable" => false,
+        "unreadable" => true,
+        _ => return None,
+    };
+    Some(Arc::new(FailingSecrets { available }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_failing_secret_store_protects_and_reads_nothing() {
+        for (value, available, error) in [
+            ("unavailable", false, SecretError::Unavailable),
+            ("unreadable", true, SecretError::Failed),
+        ] {
+            let store = failing_store(value).expect(value);
+            assert_eq!(store.available(), available, "{value}");
+            assert_eq!(store.encrypt("s3cret"), Err(error), "{value}");
+            assert_eq!(store.decrypt("bm90LWEtcmVhbC1jaXBoZXJ0ZXh0"), None, "{value}");
+        }
+        assert!(failing_store("").is_none());
+        assert!(failing_store("off").is_none());
     }
 }

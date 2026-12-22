@@ -3,7 +3,7 @@
 //! list item named by its name in the list "Properties".
 //!
 //! A secret needs the system's secret storage, which Grace has on Windows only (migration guide R5.3): the tests that
-//! save one are Windows', and on Linux `without_secret_storage_no_secret_can_be_saved` checks the dialog says so.
+//! save one are Windows'. `without_secret_storage_no_secret_can_be_saved` checks the dialog says there is none.
 //! They start the real app, so they are ignored by `cargo test --workspace`; `scripts/e2e-gpui.sh` runs them.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -183,17 +183,61 @@ fn an_unreadable_secret_blocks_runs() {
     .unwrap();
 }
 
-/// EP-25 on Linux, which has no secret storage yet (guide R5.3): no row can become a secret, no file be imported
-#[cfg(not(windows))]
+/// EP-25 without secret storage (guide R5.3): no row can become a secret, no file be imported. Linux has none, so
+/// there the system's own store is under test; Windows has one, so the e2e build's failing store stands in.
 #[test]
 #[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
 fn without_secret_storage_no_secret_can_be_saved() {
-    let (_, app) = open_env(json!({}));
+    let dir = project("env").unwrap();
+    let settings = json!({ "lastProject": dir.to_string_lossy() });
+    let env: &[(&str, &str)] = if cfg!(windows) {
+        &[("GRACE_E2E_SECRETS", "unavailable")]
+    } else {
+        &[]
+    };
+    let app = App::launch_with_settings(&settings, env).unwrap();
+    open_features(&app);
     open_properties(&app);
     app.wait_for("the warning", WAIT, |t| {
         named(t, "Secret storage is not available on this system").is_some()
     })
     .unwrap();
+}
+
+/// A storage that is there and cannot read a saved secret says so on its row, and nowhere that it is missing.
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn a_secret_that_cannot_be_read_says_so_on_its_row_alone() {
+    let dir = project("env").unwrap();
+    let settings = json!({
+        "lastProject": dir.to_string_lossy(),
+        "projects": {
+            dir.to_string_lossy(): {
+                "env": "qa",
+                "properties": {
+                    "shared": [],
+                    "byEnv": { "qa": [{ "name": "api.token", "secret": "bm90LWEtcmVhbC1jaXBoZXJ0ZXh0" }] },
+                },
+            },
+        },
+    });
+    let app = App::launch_with_settings(&settings, &[("GRACE_E2E_SECRETS", "unreadable")]).unwrap();
+    open_features(&app);
+    open_properties(&app);
+    choose_scope(&app, "qa");
+    let tree = app
+        .wait_for("the row says so", WAIT, |t| {
+            property(t, "api.token").is_some_and(|r| inside(r, "Can't be read, enter it again").is_some())
+        })
+        .unwrap();
+    assert!(
+        named(&tree, "Secret storage is not available on this system").is_none(),
+        "{}",
+        tree.dump()
+    );
+    // The pointer off the qa tab: the next test's Grace opens this dialog under it, and on Windows a click there
+    // with no move first is lost (#477).
+    app.hover(tree.find(&Role::Button, "Settings").unwrap()).unwrap();
 }
 
 /// `openWithSecret`: the env project in qa with the secret api.token saved for it.

@@ -326,3 +326,15 @@ fn home_is_disabled_during_a_run() {
     app.wait_until("no Java", Duration::from_secs(15), || app.java_pids().is_empty())
         .unwrap();
 }
+
+/// EN-03: Grace's words do not follow the system's language (the system's own error text does). Linux only: there the environment sets the language of one process;
+/// Windows offers no such way.
+#[cfg(not(windows))]
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn a_machine_with_another_language_gets_english() {
+    let french = "fr_FR.UTF-8";
+    let app = App::launch_with(&[("LANGUAGE", french), ("LC_ALL", french), ("LANG", french)]).unwrap();
+    let tree = home(&app);
+    assert!(tree.find(&Role::Button, OPEN).is_some(), "{}", tree.dump());
+}
