@@ -507,7 +507,9 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
 
   it("whose run ends before an action leaves that action unmeasured", async () => {
     const app = await start(["stays", "first_frame", "tree_shown"]);
-    const { calls, ...h } = hands([["selected", "frame", "run_over"]]);
+    // in Grace's order: it marks the run's end as it draws, before the frame. After it, the bench could go on from the
+    // frame before it read the end (#480)
+    const { calls, ...h } = hands([["selected", "run_over", "frame"]]);
     const got = await smoothActions(app, h, { state: "run", controls: CONTROLS });
     expect(calls).toEqual(["click 12 148"]);
     expect(got["smooth.select.run.paint"]).toBeGreaterThanOrEqual(0);
