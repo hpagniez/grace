@@ -7,7 +7,14 @@
 //!   grace-drive wheel <pid> <x> <y> <notches> the mouse wheel turned at a point, down when negative, and the Unix ms
 //!                                             the first notch was sent
 //!   grace-drive ping <pid> <stop file>        how long the window's thread takes to answer: `pinging` once it does,
-//!                                             then the longest answer in ms, once the stop file is there
+//!                                             then the longest answer in ms and the Unix ms it was asked, once the
+//!                                             stop file is there
+//!   grace-drive show <pid> minimised|restored minimises the window, or restores it
+//!   grace-drive watch <pid> <x> <y> <left> <top> <width> <height> move|rest
+//!                                             a real click at a point, and when it shows: the Unix ms it was sent, the
+//!                                             Unix ms at which the screen's pixels in that rectangle had changed, and
+//!                                             the longest time between two looks at them, in ms. With `rest` the
+//!                                             pointer is on the point half a second before
 //!
 //! `locate` makes Grace an accessibility client's: its views then draw without their cache, so the bench runs it on
 //! a start of its own that it never measures. The others never ask UI Automation: `click`, `key` and `wheel` send input
@@ -18,15 +25,54 @@ use std::process::ExitCode;
 #[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 enum Command {
-    Locate { pid: u32, controls: Vec<(String, String)> },
-    Click { pid: u32, x: i32, y: i32 },
-    Key { pid: u32, key: String },
-    Wheel { pid: u32, x: i32, y: i32, notches: i32 },
-    Ping { pid: u32, stop: std::path::PathBuf },
+    Locate {
+        pid: u32,
+        controls: Vec<(String, String)>,
+    },
+    Click {
+        pid: u32,
+        x: i32,
+        y: i32,
+    },
+    Key {
+        pid: u32,
+        key: String,
+    },
+    Wheel {
+        pid: u32,
+        x: i32,
+        y: i32,
+        notches: i32,
+    },
+    Ping {
+        pid: u32,
+        stop: std::path::PathBuf,
+    },
+    Show {
+        pid: u32,
+        minimised: bool,
+    },
+    Watch {
+        pid: u32,
+        at: (i32, i32),
+        area: Area,
+        rest: bool,
+    },
+}
+
+/// A rectangle of the screen, in its pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Area {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
 }
 
 const USAGE: &str = "usage: grace-drive locate <pid> <Role:Name>... | click <pid> <x> <y> | key <pid> <key> | \
-                     wheel <pid> <x> <y> <notches> | ping <pid> <stop file>";
+                     wheel <pid> <x> <y> <notches> | ping <pid> <stop file> | show <pid> minimised|restored | \
+                     watch <pid> <x> <y> <left> <top> <width> <height> move|rest";
 
 fn parse(args: &[String]) -> Result<Command, String> {
     fn num<T: std::str::FromStr>(what: &str, s: Option<&String>) -> Result<T, String> {
@@ -63,6 +109,27 @@ fn parse(args: &[String]) -> Result<Command, String> {
             pid,
             stop: (&args[2]).into(),
         }),
+        Some("show") if args.len() == 3 && ["minimised", "restored"].contains(&args[2].as_str()) => Ok(Command::Show {
+            pid,
+            minimised: args[2] == "minimised",
+        }),
+        Some("watch") if args.len() == 9 && ["move", "rest"].contains(&args[8].as_str()) => {
+            let area = Area {
+                left: num("the left", args.get(4))?,
+                top: num("the top", args.get(5))?,
+                width: num("the width", args.get(6))?,
+                height: num("the height", args.get(7))?,
+            };
+            if area.width < 1 || area.height < 1 {
+                return Err(format!("an empty rectangle: {area:?}"));
+            }
+            Ok(Command::Watch {
+                pid,
+                at: (num("x", args.get(2))?, num("y", args.get(3))?),
+                area,
+                rest: args[8] == "rest",
+            })
+        }
         _ => Err(USAGE.into()),
     }
 }
@@ -95,6 +162,10 @@ mod win {
 
     use grace_e2e::{Node, Rect};
     use windows::Win32::Foundation::{ERROR_TIMEOUT, HWND, LPARAM, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC, ReleaseDC, SRCCOPY, SelectObject,
+    };
     use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -104,12 +175,12 @@ mod win {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-        IsWindowVisible, SMTO_NORMAL, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, WHEEL_DELTA, WM_NULL,
-        WindowFromPoint,
+        IsWindowVisible, SMTO_NORMAL, SW_MINIMIZE, SW_RESTORE, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
+        ShowWindow, WHEEL_DELTA, WM_NULL, WindowFromPoint,
     };
     use windows::core::BOOL;
 
-    use super::Command;
+    use super::{Area, Command};
 
     /// How long `locate` waits for the controls: the tree comes once the project's dry run is over.
     const LOCATE_WAIT: Duration = Duration::from_secs(120);
@@ -119,6 +190,10 @@ mod win {
     const PING_EVERY: Duration = Duration::from_millis(5);
     /// A question not answered in this long counts as that long, and `ping` asks again.
     const PING_LIMIT_MS: u32 = 20_000;
+    /// How long `watch` lets the pointer rest on the point, so what hovering changes is drawn before the click.
+    const REST: Duration = Duration::from_millis(500);
+    /// A click that changes no pixel in this long changed nothing.
+    const WATCH_LIMIT: Duration = Duration::from_secs(5);
 
     pub fn run(command: Command) -> Result<String, String> {
         // the same pixels as UI Automation's rectangles and `SetCursorPos`, on any screen and scale
@@ -139,6 +214,17 @@ mod win {
                 Ok(sent)
             }),
             Command::Ping { pid, stop } => ping(window(pid)?, &stop),
+            Command::Show { pid, minimised } => {
+                // SAFETY: a plain call on a window handle; what it gives is whether the window was shown before
+                let _ = unsafe { ShowWindow(window(pid)?, if minimised { SW_MINIMIZE } else { SW_RESTORE }) };
+                unix_ms()
+            }
+            Command::Watch {
+                pid,
+                at: (x, y),
+                area,
+                rest,
+            } => watch(pid, x, y, area, rest),
             Command::Key { pid, key } => {
                 let vk = virtual_key(&key).ok_or_else(|| format!("no such key: {key:?}"))?;
                 to_foreground(pid)?;
@@ -171,9 +257,10 @@ mod win {
     /// an error once the window is gone, so a bench that died leaves no `ping` behind.
     fn ping(hwnd: HWND, stop: &std::path::Path) -> Result<String, String> {
         let mut longest = Duration::ZERO;
+        let mut longest_at = unix_ms()?;
         let mut first = true;
         loop {
-            let asked = Instant::now();
+            let (asked, asked_at) = (Instant::now(), unix_ms()?);
             // SAFETY: a plain call: the message carries nothing, and no answer is written anywhere
             let answer =
                 unsafe { SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_NORMAL, PING_LIMIT_MS, None) };
@@ -183,15 +270,147 @@ mod win {
                     return Err(format!("the window is gone: {e}"));
                 }
             }
-            longest = longest.max(asked.elapsed());
+            if asked.elapsed() > longest {
+                (longest, longest_at) = (asked.elapsed(), asked_at);
+            }
             if std::mem::take(&mut first) {
                 println!("pinging");
             }
             if stop.exists() {
-                return Ok(format!("{:.0}", longest.as_secs_f64() * 1000.));
+                return Ok(format!("{:.0} {longest_at}", longest.as_secs_f64() * 1000.));
             }
             std::thread::sleep(PING_EVERY);
         }
+    }
+
+    /// A click, timed to the pixels: the same clock and the same end for any app, whatever it says of itself.
+    fn watch(pid: u32, x: i32, y: i32, area: Area, rest: bool) -> Result<String, String> {
+        to_foreground(pid)?;
+        let mut pointer = POINT::default();
+        // SAFETY: a plain call; it writes one POINT to the pointer it is given
+        unsafe { GetCursorPos(&mut pointer) }.map_err(|e| e.to_string())?;
+        if rest {
+            // SAFETY: a plain call
+            unsafe { SetCursorPos(x, y) }.map_err(|e| e.to_string())?;
+            std::thread::sleep(REST);
+        }
+        let mut screen = Screen::of(area)?;
+        let was = screen.look()?.to_vec();
+        let mut shown = Err("the click was not sent".to_owned());
+        let sent = at_point(pid, x, y, || {
+            let sent = send(&[mouse(MOUSEEVENTF_LEFTDOWN, 0), mouse(MOUSEEVENTF_LEFTUP, 0)])?;
+            let clicked = Instant::now();
+            let (mut last, mut longest) = (clicked, Duration::ZERO);
+            shown = loop {
+                let same = screen.look()? == was;
+                longest = longest.max(last.elapsed());
+                last = Instant::now();
+                if !same {
+                    break Ok((unix_ms()?, longest));
+                }
+                if clicked.elapsed() > WATCH_LIMIT {
+                    break Err(format!("the click at ({x}, {y}) changed no pixel of {area:?}"));
+                }
+            };
+            Ok(sent)
+        });
+        // `at_point` puts it back where it rested
+        // SAFETY: a plain call
+        unsafe { SetCursorPos(pointer.x, pointer.y) }.map_err(|e| e.to_string())?;
+        let sent = sent?;
+        let (at, longest) = shown?;
+        Ok(format!("{sent} {at} {:.0}", longest.as_secs_f64() * 1000.))
+    }
+
+    /// A rectangle of the screen, copied each time it is looked at.
+    struct Screen {
+        screen: HDC,
+        copy: HDC,
+        bitmap: HBITMAP,
+        area: Area,
+        pixels: Vec<u8>,
+    }
+
+    impl Screen {
+        fn of(area: Area) -> Result<Self, String> {
+            // SAFETY: plain calls; `Drop` gives back what they made
+            unsafe {
+                let screen = GetDC(None);
+                let copy = CreateCompatibleDC(Some(screen));
+                let bitmap = CreateCompatibleBitmap(screen, area.width, area.height);
+                if screen.is_invalid() || copy.is_invalid() || bitmap.is_invalid() {
+                    return Err("the screen cannot be read".into());
+                }
+                Ok(Self {
+                    screen,
+                    copy,
+                    bitmap,
+                    area,
+                    pixels: vec![0; area.width as usize * area.height as usize * 4],
+                })
+            }
+        }
+
+        fn look(&mut self) -> Result<&[u8], String> {
+            let Area {
+                left,
+                top,
+                width,
+                height,
+            } = self.area;
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            // SAFETY: the handles live as long as `self`; `pixels` holds `width` x `height` pixels of 4 bytes, as `info`
+            // asks for, and the bitmap is out of the DC when it is read
+            let lines = unsafe {
+                let old = SelectObject(self.copy, self.bitmap.into());
+                let copied = BitBlt(self.copy, 0, 0, width, height, Some(self.screen), left, top, SRCCOPY);
+                SelectObject(self.copy, old);
+                copied.map_err(|e| e.to_string())?;
+                GetDIBits(
+                    self.copy,
+                    self.bitmap,
+                    0,
+                    height as u32,
+                    Some(self.pixels.as_mut_ptr().cast()),
+                    &mut info,
+                    DIB_RGB_COLORS,
+                )
+            };
+            if lines != height {
+                return Err("the screen cannot be read".into());
+            }
+            Ok(&self.pixels)
+        }
+    }
+
+    impl Drop for Screen {
+        fn drop(&mut self) {
+            // SAFETY: what `of` made, given back once
+            unsafe {
+                let _ = DeleteObject(self.bitmap.into());
+                let _ = DeleteDC(self.copy);
+                ReleaseDC(None, self.screen);
+            }
+        }
+    }
+
+    /// The time now, in Unix ms: the probes' clock.
+    fn unix_ms() -> Result<String, String> {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis().to_string())
+            .map_err(|e| e.to_string())
     }
 
     /// The keys the bench presses, by the names it gives them.
@@ -302,10 +521,7 @@ mod win {
 
     /// Sends `inputs` at once, and gives the time just before, in Unix ms: the probes' clock.
     fn send(inputs: &[INPUT]) -> Result<String, String> {
-        let ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_millis();
+        let ms = unix_ms()?;
         // SAFETY: the inputs live across the call, which reads them
         let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
         if sent as usize != inputs.len() {
@@ -315,7 +531,7 @@ mod win {
                 windows::core::Error::from_thread()
             ));
         }
-        Ok(ms.to_string())
+        Ok(ms)
     }
 
     /// A mouse event; `wheel` is how far a wheel's turned, 0 for a button.
@@ -403,6 +619,27 @@ mod tests {
                 stop: "C:/t/stop".into()
             })
         );
+        assert_eq!(
+            parse(&args(&["show", "42", "minimised"])),
+            Ok(Command::Show {
+                pid: 42,
+                minimised: true
+            })
+        );
+        assert_eq!(
+            parse(&args(&["watch", "42", "10", "20", "-5", "6", "70", "8", "rest"])),
+            Ok(Command::Watch {
+                pid: 42,
+                at: (10, 20),
+                area: Area {
+                    left: -5,
+                    top: 6,
+                    width: 70,
+                    height: 8
+                },
+                rest: true,
+            })
+        );
     }
 
     #[test]
@@ -417,6 +654,10 @@ mod tests {
             &["wheel", "42", "1", "2"],
             &["wheel", "42", "1", "2", "down"],
             &["ping", "42"],
+            &["show", "42", "gone"],
+            &["watch", "42", "1", "2", "3", "4", "5", "6"],
+            &["watch", "42", "1", "2", "3", "4", "0", "6", "move"],
+            &["watch", "42", "1", "2", "3", "4", "5", "6", "jump"],
         ] {
             assert!(parse(&args(bad)).is_err(), "{bad:?}");
         }

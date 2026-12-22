@@ -284,6 +284,8 @@ impl Grace {
                 while let Ok(e) = events.try_recv() {
                     batch.push(e);
                 }
+                // from here to `applied` the events hold the window's thread, what the views do about them included
+                probe::mark_split("apply");
                 let applied = this.update(cx, |grace, cx| {
                     for e in &batch {
                         grace.state_mut().reduce(e);
@@ -294,6 +296,7 @@ impl Grace {
                     }
                     cx.notify();
                 });
+                probe::mark_split("applied");
                 if applied.is_err() {
                     break; // the window is gone
                 }
@@ -1085,6 +1088,28 @@ mod tests {
             assert_eq!(g.state.notice.as_ref().unwrap().text, "hi");
             assert_eq!(g.state.recent.as_ref().unwrap().len(), 1);
         });
+    }
+
+    /// `bench.mjs --split`: what a batch of events holds the window's thread for, the views' answer to it included.
+    #[gpui::test]
+    fn a_splits_probe_marks_each_batch_of_events(cx: &mut TestAppContext) {
+        use crate::probe::testing::{marks, set_on, set_split};
+        let (g, _, tx) = grace(cx);
+        let _seen = cx.update(|cx| cx.observe(&g, |_, _| crate::probe::mark("seen")));
+        set_on(true);
+        tx.try_send(AppEvent::notice("one")).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            marks(),
+            ["seen"],
+            "only for a split: the bench's rounds do not pay for it"
+        );
+        set_split();
+        cx.executor().advance_clock(crate::spin::TURN / crate::spin::STEPS);
+        tx.try_send(AppEvent::notice("two")).unwrap();
+        cx.run_until_parked();
+        assert_eq!(marks(), ["apply", "seen", "applied"]);
+        set_on(false);
     }
 
     /// #320: a batch that comes right after another waits for the next step of the marks' clock, so a run draws at

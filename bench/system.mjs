@@ -170,9 +170,10 @@ export async function sample(rootPid) {
  * before `stop()`. A root that exits later just ends the samples: the figures so far stand.
  * @param {number} rootPid
  * @param {number} [everyMs]
+ * @param {(procs: Proc[]) => void} [onSample] gets each sample's processes
  * @returns {{ pid: number | undefined, ready: Promise<void>, stop(): Promise<{ appPeakMB: number, javaPeakMB: number, appCpuMs: number, javaCpuMs: number }> }}
  */
-export function startSampler(rootPid, everyMs = 500) {
+export function startSampler(rootPid, everyMs = 500, onSample) {
   if (!Number.isInteger(everyMs) || everyMs < 1)
     throw new TypeError(`not a period in ms: ${everyMs}`);
   const ps = spawn(
@@ -220,6 +221,7 @@ while ($true) {
     }
     const s = splitTree(procs);
     meter.add(procs);
+    onSample?.(procs);
     appPeakMB = Math.max(appPeakMB, s.app.privateMB);
     javaPeakMB = Math.max(javaPeakMB, s.java.privateMB);
     sampled = true;
@@ -302,6 +304,23 @@ if ($handle -eq 0) { [Console]::Error.WriteLine('process ${pid} has no window');
 [void][Win32.User32]::ShowWindow($handle, 6)`);
 }
 
+/**
+ * Keeps process `pid` to the cores of the bit mask `mask`, and reads it back. Rejects when it did not take: a split that
+ * kept nothing back would read as one that did.
+ * @param {number} pid
+ * @param {number} mask
+ * @returns {Promise<void>}
+ */
+export async function keepTo(pid, mask) {
+  if (!Number.isInteger(pid)) throw new TypeError(`not a process id: ${pid}`);
+  if (!Number.isInteger(mask) || mask < 1) throw new TypeError(`not a mask of cores: ${mask}`);
+  const out = await powershell(`$ErrorActionPreference = 'Stop'
+(Get-Process -Id ${pid}).ProcessorAffinity = ${mask}
+(Get-Process -Id ${pid}).ProcessorAffinity.ToInt64()`);
+  if (Number(out) !== mask)
+    throw new Error(`process ${pid} runs on cores ${out.trim()}, not ${mask}`);
+}
+
 /** @typedef {{ name: string, primary: boolean, x: number, y: number, width: number, height: number }} Screen A screen's device name and its work area (the screen less the taskbar). */
 
 /**
@@ -360,30 +379,37 @@ export function folderMB(dir) {
 export const GPU_DRIVER =
   /^(nvwgf2umx?|nvd3dumx?|nvoglv(32|64)|nvldumdx?|amdxx(32|64)|amdxc(32|64)|atidxx(32|64)|atiumd(64|6a)|aticfx(32|64)|igd10iumd(32|64)|igd12umd(32|64)|igdumdim(32|64)|igc(32|64))\.dll$/i;
 
-/** @typedef {{ pid: number, id: number, cs: number, start: string }} Thread One thread: its context switches so far and the module its start address is in (`name.dll+0x…`, or a bare address). */
+/** @typedef {{ pid: number, id: number, cs: number, start: string, cpu?: number, name?: string, proc?: string }} Thread One thread: its context switches so far and the module its start address is in (`name.dll+0x…`, or a bare address); for a split, its CPU in ms so far, the name it gave itself (often none) and its process, Electron's `--type`, else `app`. */
 
 /**
  * Every thread of the tree under `rootPid`, from one PowerShell call: its context switches so far and where it
  * started. Needs no admin rights. From the GPUI prototype's `measure/windows/thread-wakeups.ps1`.
+ * With `split`, for `bench.mjs --split`, its CPU, its name and its process too: more to read, so never in a judged
+ * round, whose two readings fall inside `idle.cpu.minimised`.
  * @param {number} rootPid
+ * @param {{ split?: boolean }} [opts]
  * @returns {Promise<Thread[]>}
  */
-export async function threads(rootPid) {
+export async function threads(rootPid, { split = false } = {}) {
+  /** What the script says only for a split. */
+  const only = (/** @type {string} */ text) => (split ? text : "");
   if (!Number.isInteger(rootPid)) throw new TypeError(`not a process id: ${rootPid}`);
   const out = await powershell(`$ErrorActionPreference = 'Stop'
 ${SELECT_TREE}
 Add-Type -Namespace Bench -Name Thread -MemberDefinition @'
 [DllImport("kernel32.dll")] public static extern IntPtr OpenThread(uint access, bool inherit, uint id);
 [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
-[DllImport("ntdll.dll")] public static extern int NtQueryInformationThread(IntPtr h, int cls, out IntPtr info, int size, IntPtr ret);
+[DllImport("ntdll.dll")] public static extern int NtQueryInformationThread(IntPtr h, int cls, out IntPtr info, int size, IntPtr ret);${only(`
+[DllImport("kernel32.dll")] public static extern int GetThreadDescription(IntPtr h, [MarshalAs(UnmanagedType.LPWStr)] out string name);`)}
 '@
-$all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate
-$ids = Select-Tree $all ${rootPid}
+$all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate${only(", CommandLine")}
+$ids = Select-Tree $all ${rootPid}${only(`
+$proc = @{}; foreach ($p in $all) { $proc[[int]$p.ProcessId] = if ($p.CommandLine -match '--type=([\\w-]+)') { $Matches[1] } else { 'app' } }`)}
 if (-not ($all | Where-Object { $_.ProcessId -eq ${rootPid} })) { [Console]::Error.WriteLine('process ${rootPid} is not running'); exit 1 }
 $rows = foreach ($p in $ids) {
   $mods = try { (Get-Process -Id $p).Modules | ForEach-Object { [pscustomobject]@{ n = $_.ModuleName; b = $_.BaseAddress.ToInt64(); e = $_.BaseAddress.ToInt64() + $_.ModuleMemorySize } } } catch { @() }
-  Get-CimInstance -Query "SELECT IDThread, ContextSwitchesPersec FROM Win32_PerfRawData_PerfProc_Thread WHERE IDProcess=$p" | ForEach-Object {
-    $start = ''
+  Get-CimInstance -Query "SELECT IDThread, ContextSwitchesPersec${only(", PercentProcessorTime")} FROM Win32_PerfRawData_PerfProc_Thread WHERE IDProcess=$p" | ForEach-Object {
+    $start = ''${only("; $name = ''")}
     $h = [Bench.Thread]::OpenThread(0x0040, $false, [uint32]$_.IDThread) # THREAD_QUERY_INFORMATION
     if ($h -ne [IntPtr]::Zero) {
       $a = [IntPtr]::Zero
@@ -391,9 +417,9 @@ $rows = foreach ($p in $ids) {
         $v = $a.ToInt64(); $m = $mods | Where-Object { $v -ge $_.b -and $v -lt $_.e } | Select-Object -First 1
         $start = if ($m) { '{0}+0x{1:x}' -f $m.n, ($v - $m.b) } else { '0x{0:x}' -f $v }
       }
-      [void][Bench.Thread]::CloseHandle($h)
+${only("      [void][Bench.Thread]::GetThreadDescription($h, [ref]$name)\n")}      [void][Bench.Thread]::CloseHandle($h)
     }
-    [pscustomobject]@{ pid = $p; id = [int]$_.IDThread; cs = [long]$_.ContextSwitchesPersec; start = $start }
+    [pscustomobject]@{ pid = $p; id = [int]$_.IDThread; cs = [long]$_.ContextSwitchesPersec; start = $start${only("; cpu = [long]$_.PercentProcessorTime / 1e4; name = [string]$name; proc = $proc[[int]$p]")} }
   }
 }
 ConvertTo-Json -Compress -InputObject @($rows)`);

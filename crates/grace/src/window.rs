@@ -320,6 +320,7 @@ impl Render for GraceWindow {
         // every draw renders this view, which nothing caches: the mark runs at the end of the update that draws and
         // presents the frame, so it asks for no frame of its own, as `on_next_frame` would
         if probe::on() {
+            probe::mark_split("draw");
             cx.defer(|_| probe::mark("frame"));
         }
         if !self.painted {
@@ -452,6 +453,12 @@ impl Render for GraceWindow {
             ))
             .children(view)
             .child(tips)
+            // the last thing painted: from `draw` to here Grace builds the frame, from here to `frame` it presents it
+            .when(probe::split(), |d| {
+                let painted = gpui::canvas(|_, _, _| {}, |_, _, _, _| probe::mark_split("painted"));
+                let mark = div().debug_selector(|| "split-mark".into()).absolute().size_0();
+                d.child(mark.child(painted))
+            })
     }
 }
 
@@ -871,7 +878,7 @@ mod tests {
     /// The bench's `smooth.*.paint` (P6 plan, slice 3): `frame` once per frame drawn, and only with the probe on.
     #[gpui::test]
     fn the_probe_marks_each_frame_drawn_and_asks_for_none(cx: &mut TestAppContext) {
-        use crate::probe::testing::{marks, set_on};
+        use crate::probe::testing::{marks, set_on, set_split};
         cx.update(crate::init);
         let window = cx.add_window(|_, cx| GraceWindow::new(cx));
         cx.run_until_parked();
@@ -887,6 +894,10 @@ mod tests {
                 .update(cx, |_, window, cx| window.simulate_next_frame(cx))
                 .unwrap()
         };
+        // the element that marks `painted`
+        let split_mark = |cx: &mut TestAppContext| {
+            gpui::VisualTestContext::from_window(window.into(), cx).debug_bounds("split-mark")
+        };
         set_on(false);
         let asked = frame(cx);
         assert!(marks().is_empty());
@@ -899,6 +910,12 @@ mod tests {
         window.update(cx, |_, _, _| ()).unwrap();
         cx.run_until_parked();
         assert_eq!(marks(), ["frame", "frame"]);
+        assert!(split_mark(cx).is_none(), "a judged round lays out nothing for a split");
+        // `bench.mjs --split`: `draw` as the frame starts, `painted` once it is built
+        set_split();
+        assert_eq!(frame(cx), asked, "nor does a split's");
+        assert_eq!(marks(), ["draw", "painted", "frame"]);
+        assert!(split_mark(cx).is_some());
         set_on(false);
     }
 

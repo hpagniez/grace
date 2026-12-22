@@ -9,6 +9,7 @@ import {
   cpuLoad,
   cpuMeter,
   folderMB,
+  keepTo,
   GPU_DRIVER,
   minimise,
   placeWindow,
@@ -275,9 +276,12 @@ describe("startSampler", () => {
   it("reports the peak memory seen from one long-lived loop", { timeout: SLOW }, async () => {
     const child = await holder();
     try {
-      const peaks = await startSampler(child.pid!, 100).stop();
+      const seen: number[][] = [];
+      const sampler = startSampler(child.pid!, 100, (procs) => seen.push(procs.map((p) => p.id)));
+      const peaks = await sampler.stop();
       expect(peaks.appPeakMB).toBeGreaterThanOrEqual(190);
       expect(peaks.javaPeakMB).toBe(0);
+      expect(seen[0]).toEqual([child.pid]); // each sample's processes, for `bench.mjs --split`
     } finally {
       kill(child);
     }
@@ -374,6 +378,27 @@ describe("placeWindow", () => {
   });
 });
 
+describe("keepTo", () => {
+  it("keeps a process to the cores it is given", { timeout: SLOW }, async () => {
+    const child = await holder();
+    try {
+      await keepTo(child.pid!, 1);
+      const out = execFileSync(
+        "powershell.exe",
+        ["-NoProfile", "-Command", `(Get-Process -Id ${child.pid}).ProcessorAffinity.ToInt64()`],
+        { encoding: "utf8" },
+      );
+      expect(Number(out)).toBe(1);
+    } finally {
+      kill(child);
+    }
+  });
+
+  it("rejects when it cannot, not a split that kept nothing", { timeout: SLOW }, async () => {
+    await expect(keepTo(await deadPid(), 1)).rejects.toThrow(/powershell failed/);
+  });
+});
+
 describe("threads", () => {
   it(
     "reads every thread of the tree with its context switches and start",
@@ -384,10 +409,27 @@ describe("threads", () => {
         const all = await threads(child.pid!);
         expect(all.length).toBeGreaterThan(1);
         expect(all.every((t) => t.pid === child.pid && t.cs >= 0)).toBe(true);
+        // nothing more: both readings of a round fall inside its `idle.cpu.minimised`
+        expect(Object.keys(all[0]).sort()).toEqual(["cs", "id", "pid", "start"]);
         // node starts its threads in its own exe or in ntdll and the C runtime
         expect(
           all.some((t) => /^(node\.exe|ntdll\.dll|ucrtbase\.dll|kernel32\.dll)\+0x/i.test(t.start)),
         ).toBe(true);
+      } finally {
+        kill(child);
+      }
+    },
+  );
+
+  it(
+    "reads each one's CPU, name and kind of process too when a split asks",
+    { timeout: SLOW },
+    async () => {
+      const child = await holder();
+      try {
+        const all = await threads(child.pid!, { split: true });
+        expect(all.reduce((n, t) => n + t.cpu!, 0)).toBeGreaterThan(0);
+        expect(all.every((t) => typeof t.name === "string" && t.proc === "app")).toBe(true);
       } finally {
         kill(child);
       }

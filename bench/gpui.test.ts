@@ -408,6 +408,32 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
     );
   });
 
+  it("is asked for a split's marks only by a split", async () => {
+    const says = path.join(dir, "level.cjs");
+    writeFileSync(
+      says,
+      `for (const p of ["first_frame", "tree_shown", "asked_" + process.env.GRACE_PROBE]) console.error("PROBE " + p + " 1");
+      setInterval(() => {}, 1000);`,
+    );
+    for (const [split, asked] of [
+      [undefined, "asked_1"],
+      [true, "asked_split"],
+    ] as const) {
+      const dataDir = path.join(dir, `data-${asked}`);
+      const app = await startGpui(process.execPath, {
+        args: [says],
+        project: dir,
+        dataDir,
+        at,
+        split,
+      });
+      stop = () => app.stop();
+      await app.probes.waitFor(asked, 5000);
+      await stop();
+      stop = null;
+    }
+  });
+
   it("that dies first fails the start with its exit code", async () => {
     await expect(start(["3", "first_frame"])).rejects.toThrow(/exited \(3\)/);
   });
@@ -458,9 +484,46 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
     }
   });
 
+  it("takes only the actions it is asked for, the feature opened all the same", async () => {
+    const app = await start(["stays", "first_frame", "tree_shown"]);
+    const { calls, ...h } = hands([
+      ["toggled", "frame"],
+      ["panel_shown", "frame"],
+      ["panel_shown", "frame"],
+    ]);
+    const got = await smoothActions(app, h, { state: "idle", controls: CONTROLS, only: ["http"] });
+    expect(calls).toEqual(["click 10 100", "click 13 500", "click 14 500"]);
+    expect(got["smooth.http.idle.paint"]).toBeGreaterThanOrEqual(0);
+    expect(got["smooth.select.idle.paint"]).toBeNull();
+  });
+
+  it("gives no .frame when nothing timed the answers, not a 0", async () => {
+    const app = await start(["stays", "first_frame", "tree_shown"]);
+    const { drive } = hands([
+      ["toggled", "frame"],
+      ["panel_shown", "frame"],
+      ["panel_shown", "frame"],
+    ]);
+    const ping = async () => async () => null;
+    const what = { state: "idle" as const, controls: CONTROLS, only: ["http"] };
+    const got = await smoothActions(app, { drive, ping }, what);
+    expect(got["smooth.http.idle.frame"]).toBeNull();
+    expect(got["smooth.http.idle.paint"]).toBeGreaterThanOrEqual(0);
+  });
+
+  it("leaves the HTTP tab open when it is asked to", async () => {
+    const app = await start(["stays", "first_frame", "tree_shown"]);
+    const { calls, ...h } = hands([["panel_shown", "frame"]]);
+    const what = { state: "run" as const, controls: CONTROLS, only: ["http"], stay: true };
+    await smoothActions(app, h, what);
+    expect(calls).toEqual(["click 13 500"]);
+  });
+
   it("whose run ends before an action leaves that action unmeasured", async () => {
     const app = await start(["stays", "first_frame", "tree_shown"]);
-    const { calls, ...h } = hands([["selected", "frame", "run_over"]]);
+    // in Grace's order: it marks the run's end as it draws, before the frame. After it, the bench could go on from the
+    // frame before it read the end (#480)
+    const { calls, ...h } = hands([["selected", "run_over", "frame"]]);
     const got = await smoothActions(app, h, { state: "run", controls: CONTROLS });
     expect(calls).toEqual(["click 12 148"]);
     expect(got["smooth.select.run.paint"]).toBeGreaterThanOrEqual(0);
@@ -545,11 +608,12 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
     const cmd = helper(`
       console.log("pinging");
       const t = setInterval(() => {
-        if (require("node:fs").existsSync(args[2])) { console.log("23"); clearInterval(t); }
+        if (require("node:fs").existsSync(args[2])) { console.log("23 1766400000123"); clearInterval(t); }
       }, 5);`);
     const ping = await startPing(cmd, 7, stopFile);
     expect(existsSync(stopFile)).toBe(false);
     await expect(ping.stop()).resolves.toBe(23);
+    expect(ping.at()).toBe(1766400000123); // when it was asked, on the probes' clock
   });
 
   it("of grace-drive ping that cannot ask fails, and says why", async () => {
