@@ -286,6 +286,9 @@ mod win {
     /// A click, timed to the pixels: the same clock and the same end for any app, whatever it says of itself.
     fn watch(pid: u32, x: i32, y: i32, area: Area, rest: bool) -> Result<String, String> {
         to_foreground(pid)?;
+        let mut pointer = POINT::default();
+        // SAFETY: a plain call; it writes one POINT to the pointer it is given
+        unsafe { GetCursorPos(&mut pointer) }.map_err(|e| e.to_string())?;
         if rest {
             // SAFETY: a plain call
             unsafe { SetCursorPos(x, y) }.map_err(|e| e.to_string())?;
@@ -310,7 +313,11 @@ mod win {
                 }
             };
             Ok(sent)
-        })?;
+        });
+        // `at_point` puts it back where it rested
+        // SAFETY: a plain call
+        unsafe { SetCursorPos(pointer.x, pointer.y) }.map_err(|e| e.to_string())?;
+        let sent = sent?;
         let (at, longest) = shown?;
         Ok(format!("{sent} {at} {:.0}", longest.as_secs_f64() * 1000.))
     }

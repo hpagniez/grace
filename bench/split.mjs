@@ -18,7 +18,10 @@ import { median } from "./stats.mjs";
 /** @type {Action[]} */
 export const ACTIONS = ["select", "expand", "scroll", "http"];
 
-/** The splits of the run. `bench` is what the bench does; each other one names what is left of it. */
+/**
+ * The splits of the run. `bench` is what the bench does; each other one names what is left of it. One thing at a time:
+ * `bench`, `idle-actions` (no action in the run), `ping` (none before it either), `quiet`, `hidden`.
+ */
 /** @type {Record<string, Plan>} */
 export const RUNS = {
   bench: { idle: true, run: ACTIONS, timed: true },

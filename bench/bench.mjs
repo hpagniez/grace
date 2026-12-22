@@ -936,6 +936,24 @@ async function paintSplit(exe, { dir }, c) {
   }
 }
 
+/**
+ * A process a split starts, below normal priority as Grace's Java is, and killed with the bench whatever ends it.
+ * @param {import("node:child_process").ChildProcess} child
+ */
+function helper(child) {
+  if (child.pid !== undefined)
+    os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+  const entry = {
+    pid: child.pid,
+    async stop() {
+      child.kill();
+      live.delete(entry);
+    },
+  };
+  live.add(entry);
+  return entry;
+}
+
 /** GPUI Grace's four actions idle, with a process on every core at Java's priority: what the machine's load adds. */
 async function loadSplit(
   /** @type {string} */ exe,
@@ -943,18 +961,16 @@ async function loadSplit(
   /** @type {import("./gpui.mjs").Controls} */ controls,
 ) {
   const app = await launchGpui(exe, { project: dir, dataDir: freshDir() });
-  const burners = os
+  const busy = os
     .cpus()
     .map(() =>
-      spawn(process.execPath, ["-e", "for (;;);"], { stdio: "ignore", windowsHide: true }),
+      helper(spawn(process.execPath, ["-e", "for (;;);"], { stdio: "ignore", windowsHide: true })),
     );
   try {
-    for (const { pid } of burners)
-      if (pid) os.setPriority(pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
     await sleep(1000);
     return await smoothActions(app, { drive, ping }, { state: "idle", controls });
   } finally {
-    for (const b of burners) b.kill();
+    await Promise.all(busy.map((b) => b.stop()));
     await halt(app);
   }
 }
@@ -979,7 +995,7 @@ async function javaSplit(
   child.stdout.resume();
   child.stderr.resume();
   if (child.pid === undefined) throw (await once(child, "error"))[0];
-  os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+  const alone = helper(child);
   const sampler = startSampler(child.pid, undefined, watch.sample);
   live.add(sampler);
   try {
@@ -994,8 +1010,9 @@ async function javaSplit(
       ...watch.values,
     };
   } finally {
+    await alone.stop();
+    await sampler.stop().catch(() => {}); // stopped already, unless Java's own end failed
     live.delete(sampler);
-    child.kill();
   }
 }
 
