@@ -78,7 +78,7 @@ jobs:
           run=$(latest perf.yml)
           read -r id conclusion <<<"$run"
           [ "$id" != null ] || skip "perf has not run on $sha"
-          # a worse number never fails perf: success means the numbers were posted, or the PR changes no Electron Grace
+          # a worse number never fails perf: success means the numbers were posted, or the PR changes neither GPUI Grace nor the bench
           [ "$conclusion" = success ] || skip "perf has not posted numbers on $sha"
 
           # --match-head-commit refuses the merge if a push landed after these checks
