@@ -96,5 +96,5 @@ Release and hotfix branches: [docs/process/release.md](docs/process/release.md).
 ## Grace's own
 
 - Scripts are Rust, in `crates/xtask`. The toolchain's version is `rust-toolchain.toml`; its place is `RUSTUP_HOME` and `CARGO_HOME`. The existing JavaScript and shell scripts are ported when touched; `bench/` stays JavaScript until the cut-over.
-- Subagent models: `haiku`, `sonnet` and `opus` are the smallest, the middle one and the largest. Never Fable. Never leave the model unset: an unset model inherits the main agent's.
+- Subagent models: `haiku`, `sonnet`, `opus`, smallest to largest. Never Fable, never unset: unset inherits the main agent's. A session an agent starts runs at `xhigh` effort.
 - Plugins: superpowers carries the process; ponytail keeps the change small; claude-mem is for recall only, never the to-do list or a rule's home.
