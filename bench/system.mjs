@@ -304,6 +304,23 @@ if ($handle -eq 0) { [Console]::Error.WriteLine('process ${pid} has no window');
 [void][Win32.User32]::ShowWindow($handle, 6)`);
 }
 
+/**
+ * Keeps process `pid` to the cores of the bit mask `mask`, and reads it back. Rejects when it did not take: a split that
+ * kept nothing back would read as one that did.
+ * @param {number} pid
+ * @param {number} mask
+ * @returns {Promise<void>}
+ */
+export async function keepTo(pid, mask) {
+  if (!Number.isInteger(pid)) throw new TypeError(`not a process id: ${pid}`);
+  if (!Number.isInteger(mask) || mask < 1) throw new TypeError(`not a mask of cores: ${mask}`);
+  const out = await powershell(`$ErrorActionPreference = 'Stop'
+(Get-Process -Id ${pid}).ProcessorAffinity = ${mask}
+(Get-Process -Id ${pid}).ProcessorAffinity.ToInt64()`);
+  if (Number(out) !== mask)
+    throw new Error(`process ${pid} runs on cores ${out.trim()}, not ${mask}`);
+}
+
 /** @typedef {{ name: string, primary: boolean, x: number, y: number, width: number, height: number }} Screen A screen's device name and its work area (the screen less the taskbar). */
 
 /**

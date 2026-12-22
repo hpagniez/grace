@@ -4,6 +4,7 @@ import {
   detailsRegion,
   drawing,
   firstFrame,
+  forBuild,
   gcStats,
   held,
   javaArgs,
@@ -24,6 +25,14 @@ describe("parseSplits", () => {
   it("refuses a name it does not know, and an empty list", () => {
     expect(() => parseSplits("bench,silent")).toThrow(/no such split: silent/);
     expect(() => parseSplits("")).toThrow(/no such split/);
+  });
+});
+
+describe("forBuild", () => {
+  it("leaves Electron Grace the splits that read it too, so its warm-up is one of them", () => {
+    const splits = parseSplits("paint,load,bench,java");
+    expect(forBuild(splits, true)).toEqual(splits);
+    expect(forBuild(splits, false).map((s) => s.id)).toEqual(["bench", "java"]);
   });
 });
 

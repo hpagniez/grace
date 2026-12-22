@@ -497,6 +497,20 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
     expect(got["smooth.select.idle.paint"]).toBeNull();
   });
 
+  it("gives no .frame when nothing timed the answers, not a 0", async () => {
+    const app = await start(["stays", "first_frame", "tree_shown"]);
+    const { drive } = hands([
+      ["toggled", "frame"],
+      ["panel_shown", "frame"],
+      ["panel_shown", "frame"],
+    ]);
+    const ping = async () => async () => null;
+    const what = { state: "idle" as const, controls: CONTROLS, only: ["http"] };
+    const got = await smoothActions(app, { drive, ping }, what);
+    expect(got["smooth.http.idle.frame"]).toBeNull();
+    expect(got["smooth.http.idle.paint"]).toBeGreaterThanOrEqual(0);
+  });
+
   it("leaves the HTTP tab open when it is asked to", async () => {
     const app = await start(["stays", "first_frame", "tree_shown"]);
     const { calls, ...h } = hands([["panel_shown", "frame"]]);

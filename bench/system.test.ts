@@ -9,6 +9,7 @@ import {
   cpuLoad,
   cpuMeter,
   folderMB,
+  keepTo,
   GPU_DRIVER,
   minimise,
   placeWindow,
@@ -374,6 +375,27 @@ describe("placeWindow", () => {
     } finally {
       kill(child);
     }
+  });
+});
+
+describe("keepTo", () => {
+  it("keeps a process to the cores it is given", { timeout: SLOW }, async () => {
+    const child = await holder();
+    try {
+      await keepTo(child.pid!, 1);
+      const out = execFileSync(
+        "powershell.exe",
+        ["-NoProfile", "-Command", `(Get-Process -Id ${child.pid}).ProcessorAffinity.ToInt64()`],
+        { encoding: "utf8" },
+      );
+      expect(Number(out)).toBe(1);
+    } finally {
+      kill(child);
+    }
+  });
+
+  it("rejects when it cannot, not a split that kept nothing", { timeout: SLOW }, async () => {
+    await expect(keepTo(await deadPid(), 1)).rejects.toThrow(/powershell failed/);
   });
 });
 

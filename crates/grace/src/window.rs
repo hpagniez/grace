@@ -456,7 +456,8 @@ impl Render for GraceWindow {
             // the last thing painted: from `draw` to here Grace builds the frame, from here to `frame` it presents it
             .when(probe::split(), |d| {
                 let painted = gpui::canvas(|_, _, _| {}, |_, _, _, _| probe::mark_split("painted"));
-                d.child(painted.absolute().size_0())
+                let mark = div().debug_selector(|| "split-mark".into()).absolute().size_0();
+                d.child(mark.child(painted))
             })
     }
 }
@@ -893,6 +894,10 @@ mod tests {
                 .update(cx, |_, window, cx| window.simulate_next_frame(cx))
                 .unwrap()
         };
+        // the element that marks `painted`
+        let split_mark = |cx: &mut TestAppContext| {
+            gpui::VisualTestContext::from_window(window.into(), cx).debug_bounds("split-mark")
+        };
         set_on(false);
         let asked = frame(cx);
         assert!(marks().is_empty());
@@ -905,10 +910,12 @@ mod tests {
         window.update(cx, |_, _, _| ()).unwrap();
         cx.run_until_parked();
         assert_eq!(marks(), ["frame", "frame"]);
+        assert!(split_mark(cx).is_none(), "a judged round lays out nothing for a split");
         // `bench.mjs --split`: `draw` as the frame starts, `painted` once it is built
         set_split();
         assert_eq!(frame(cx), asked, "nor does a split's");
         assert_eq!(marks(), ["draw", "painted", "frame"]);
+        assert!(split_mark(cx).is_some());
         set_on(false);
     }
 

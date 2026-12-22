@@ -36,8 +36,8 @@ const SCROLL_SETTLE_MS = 300;
 /** A started Grace, as its measures need it. @typedef {{ pid: number, probes: ReturnType<typeof probeReader> }} Driven */
 /**
  * The bench's hands on the window: `drive` runs `grace-drive` with `args` and gives what it printed, `ping` starts timing
- * the window's answers and gives what stops it, which gives the longest in ms.
- * @typedef {{ drive: (args: string[]) => Promise<string>, ping: (pid: number) => Promise<() => Promise<number>> }} Hands
+ * the window's answers and gives what stops it, which gives the longest in ms, null when nothing timed them.
+ * @typedef {{ drive: (args: string[]) => Promise<string>, ping: (pid: number) => Promise<() => Promise<number | null>> }} Hands
  */
 
 /** The controls of a start on the bench's 2,000-test project, by the `Role:Name` that `grace-drive locate` takes. */
@@ -481,7 +481,7 @@ export async function smoothActions(
  * @param {Hands["ping"]} ping
  * @param {number} pid
  * @param {() => Promise<T>} step
- * @returns {Promise<{ result: T, longest: number }>}
+ * @returns {Promise<{ result: T, longest: number | null }>}
  */
 async function pinged(ping, pid, step) {
   const stop = await ping(pid);

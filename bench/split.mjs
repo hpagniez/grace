@@ -10,9 +10,10 @@ import { median } from "./stats.mjs";
 /**
  * What a split does around Run all. `idle`: the four actions before it. `run`: the actions during it. `timed`: the
  * bench's own timing, GPUI Grace's pings and Electron Grace's frame log. `hidden`: the window is minimised for the run,
- * so nothing is drawn. `roomy`: Java is kept to half the cores, so Grace has the others. `stay`: the HTTP tab is left
- * open, where the bench goes back to the Console.
- * @typedef {{ idle: boolean, run: Action[], timed: boolean, hidden?: true, roomy?: true, stay?: true }} Plan
+ * so nothing is drawn. `late`: the actions wait for the run's own Java, which comes after its dry run's. `roomy`: that
+ * Java is kept to half the cores before they start, so Grace has the others. `stay`: the HTTP tab is left open, where the
+ * bench goes back to the Console. Every split opens the first feature, on both apps; Electron Grace selects it too.
+ * @typedef {{ idle: boolean, run: Action[], timed: boolean, hidden?: true, late?: true, roomy?: true, stay?: true }} Plan
  */
 
 /** @type {Action[]} */
@@ -29,7 +30,9 @@ export const RUNS = {
   ping: { idle: false, run: [], timed: true },
   quiet: { idle: false, run: [], timed: false },
   hidden: { idle: false, run: [], timed: false, hidden: true },
-  roomy: { idle: true, run: ACTIONS, timed: true, roomy: true },
+  // one thing apart from each other, not from `bench`, whose actions come sooner
+  late: { idle: true, run: ACTIONS, timed: true, late: true },
+  roomy: { idle: true, run: ACTIONS, timed: true, late: true, roomy: true },
   // each is the one before it and one action, timed as the bench does
   "idle-actions": { idle: true, run: [], timed: true },
   "only-select": { idle: true, run: ["select"], timed: true },
@@ -44,10 +47,20 @@ export const RUNS = {
  */
 export const OTHERS = ["paint", "load", "java"];
 
+/** @typedef {{ id: string, name: string, large: boolean }} Split */
+
+/**
+ * The splits that read a build: Electron Grace has no `paint` or `load`.
+ * @param {Split[]} splits
+ * @param {boolean} gpui
+ */
+export const forBuild = (splits, gpui) =>
+  splits.filter(({ name }) => gpui || !["paint", "load"].includes(name));
+
 /**
  * The splits of `--split a,b@10k`, in order. Throws on a name that is none.
  * @param {string} list
- * @returns {{ id: string, name: string, large: boolean }[]}
+ * @returns {Split[]}
  */
 export function parseSplits(list) {
   return list.split(",").map((id) => {

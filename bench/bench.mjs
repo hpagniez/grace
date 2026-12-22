@@ -68,6 +68,7 @@ import {
   detailsRegion,
   drawing,
   firstFrame,
+  forBuild,
   gcStats,
   held,
   javaArgs,
@@ -79,6 +80,7 @@ import {
 import { median, order } from "./stats.mjs";
 import {
   folderMB,
+  keepTo,
   minimise,
   sample,
   screens,
@@ -317,15 +319,18 @@ async function locateOnce(/** @type {string} */ exe, /** @type {string} */ proje
  */
 async function interactiveGpui(exe, { dir }, tag, controls, plan = RUNS.bench, watch) {
   const app = await launchGpui(exe, { project: dir, dataDir: freshDir() });
-  const hands = { drive, ping: plan.timed ? ping : async () => async () => 0 };
+  const hands = { drive, ping: plan.timed ? ping : async () => async () => null };
   try {
-    const idle = plan.idle ? await smoothActions(app, hands, { state: "idle", controls }) : {};
+    // with no action it still opens the first feature, as `interactive` does on Electron Grace
+    const only = plan.idle ? undefined : [];
+    const idle = await smoothActions(app, hands, { state: "idle", controls, only });
     await watch?.before(app);
     const run = await measureRun(app, {
       ...hands,
       runAll: controls.runAll,
       during: async () => {
         if (plan.hidden) await watch?.hidden(app);
+        if (plan.late) await watch?.runsJava();
         return smoothActions(app, hands, {
           state: "run",
           controls,
@@ -556,7 +561,8 @@ async function smoothProbes(page, { state, index, total, plan = RUNS.bench }) {
     await clickToPaint(page, toggle, { rows: "tree", under: 10 });
     await timed("expand", () => clickToPaint(page, toggle, { rows: "tree", atLeast: total }));
   }
-  if (await going("scroll")) got[`smooth.scroll.${state}.frame`] = (await scrollTree(page)).frameMs;
+  if (await going("scroll"))
+    got[`smooth.scroll.${state}.frame`] = (await scrollTree(page, undefined, plan.timed)).frameMs;
   if (await going("http")) {
     await timed("http", () => clickToPaint(page, tab("http"), selected(tab("http"))));
     if (state === "idle" || !plan.stay)
@@ -617,6 +623,7 @@ async function interactive(exe, { dir, rows }, tag, plan = RUNS.bench, watch) {
     // The same probes as idle, now while Karate runs; each one that cannot start before the run ends reads null.
     const probeAndWait = async () => {
       if (plan.hidden) await watch?.hidden(app);
+      if (plan.late) await watch?.runsJava();
       for (const [id, v] of Object.entries(
         await smoothProbes(page, { state: "run", index: 5, total, plan }),
       ))
@@ -735,26 +742,26 @@ function runWatch(key, plan) {
   const put = (/** @type {string} */ group, /** @type {Record<string, number>} */ of) => {
     for (const [id, v] of Object.entries(of)) values[`${group}.${id}`] = round1(v);
   };
-  /** Javas already kept to half the cores. */
-  const kept = new Set();
+  /** The run's own Java, once it says what it runs: the dry run's (`-D`) comes and goes before it. */
+  /** @type {number | null} */
+  let running = null;
   const javaNow = (/** @type {import("./system.mjs").Proc[]} */ procs) => {
     const file = procs.find((p) => /^java\.exe$/i.test(p.name));
     if (!file) return;
-    if (plan.roomy && !kept.has(file.id)) {
-      kept.add(file.id);
-      const half = 2 ** Math.max(1, os.cpus().length >> 1) - 1;
-      const set = `(Get-Process -Id ${file.id}).ProcessorAffinity = ${half}`;
-      spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", set], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-    }
     const dir = path.join(os.tmpdir(), `hsperfdata_${os.userInfo().username}`);
     try {
-      java = gcStats(readFileSync(path.join(dir, String(file.id)))) ?? java;
+      const now = gcStats(readFileSync(path.join(dir, String(file.id))));
+      if (!now) return;
+      java = now;
+      if (!now.command.split(" ").includes("-D")) running = file.id;
     } catch {
       // not written yet, or gone with its Java: the last reading stands
     }
+  };
+  const ownJava = async () => {
+    for (const until = Date.now() + RUN_START_MS; running === null; await sleep(50))
+      if (Date.now() > until) throw new Error("the run's own Java did not show");
+    return running;
   };
   return {
     values,
@@ -780,16 +787,18 @@ function runWatch(key, plan) {
       const { collections, gcMs, heapMB, metaspaceMB } = java;
       put("jvm", { collections, gcMs, heapMB, metaspaceMB });
     },
-    /** Minimises the window until the run's Java has come and gone: nothing is drawn meanwhile. */
+    /** Waits for the run's own Java, and with `roomy` keeps it to half the cores: rejects when it cannot. */
+    async runsJava() {
+      const pid = await ownJava();
+      if (plan.roomy) await keepTo(pid, 2 ** Math.max(1, os.cpus().length >> 1) - 1);
+      values["actions.after"] = Date.now() - timeline[0].at;
+    },
+    /** Minimises the window until the run's own Java has gone: nothing is drawn meanwhile. */
     async hidden(/** @type {App} */ app) {
-      const from = Date.now();
       await drive(["show", String(app.pid), "minimised"]);
-      for (let ran = false; ; await sleep(250)) {
-        const last = timeline.at(-1);
-        if (last && last.at > from && last.javas) ran = true;
-        else if (ran) break;
-        if (Date.now() - from > RUN_LIMIT_MS) throw new Error("the run's Java never came and went");
-      }
+      await ownJava();
+      for (const until = Date.now() + RUN_LIMIT_MS; timeline.at(-1)?.javas; await sleep(250))
+        if (Date.now() > until) throw new Error("the run's Java did not end");
       await drive(["show", String(app.pid), "restored"]);
     },
     async after(
@@ -975,7 +984,9 @@ async function loadSplit(
     );
   try {
     await sleep(1000);
-    return await smoothActions(app, { drive, ping }, { state: "idle", controls });
+    const got = await smoothActions(app, { drive, ping }, { state: "idle", controls });
+    checkNoA11y(app);
+    return got;
   } finally {
     await Promise.all(busy.map((b) => b.stop()));
     await halt(app);
@@ -1012,7 +1023,8 @@ async function javaSplit(
     watch.jvm();
     return {
       "run.memory.java": peaks.javaPeakMB,
-      "run.cpu.java": peaks.javaCpuMs,
+      // all of its own, where a run's `run.cpu.java` is of both its Javas, from the sampler's first reading
+      "java.cpu": watch.timeline.at(-1)?.java[1] ?? null,
       "java.ms": Date.now() - started,
       ...watch.values,
     };
@@ -1025,7 +1037,7 @@ async function javaSplit(
 
 /**
  * `--split`: each round does every split on each build in turn, the builds' order flipping as in the bench. The first
- * round, of the first split alone, is the warm-up. A split that fails is logged, reads nothing and fails the bench at the
+ * round, of the first split that reads the build, is its warm-up. A split that fails is logged, reads nothing and fails the bench at the
  * end, but the others go on: a run takes an hour of a machine.
  * @param {string} list
  * @param {{ a: { label: string, exe: string } | null, b: { label: string, exe: string } }} builds
@@ -1045,11 +1057,11 @@ async function splitBench(list, builds, projects, rounds, outDir) {
   mkdirSync(outDir, { recursive: true });
   const keys = builds.a ? /** @type {const} */ (["a", "b"]) : /** @type {const} */ (["b"]);
   for (let round = 0; round <= rounds; round++)
-    for (const key of round % 2 ? keys : [...keys].reverse())
-      for (const { id, name, large } of round ? splits : splits.slice(0, 1)) {
-        const { exe } = /** @type {{ exe: string }} */ (builds[key]);
-        const gpui = isGpui(exe);
-        if (["load", "paint"].includes(name) && !gpui) continue; // they read GPUI Grace's own marks and answers
+    for (const key of round % 2 ? keys : [...keys].reverse()) {
+      const { exe } = /** @type {{ exe: string }} */ (builds[key]);
+      const gpui = isGpui(exe);
+      const mine = forBuild(splits, gpui);
+      for (const { id, name, large } of round ? mine : mine.slice(0, 1)) {
         const project = /** @type {Project} */ (large ? projects.large : projects.small);
         const of = `${key}${large ? "@10k" : ""}`;
         const { load } = await waitForQuiet();
@@ -1089,10 +1101,10 @@ async function splitBench(list, builds, projects, rounds, outDir) {
           path.join(outDir, "split.json"),
           JSON.stringify({ ...report, javas: Object.fromEntries(javas) }, null, 1) + "\n",
         );
+        writeFileSync(path.join(outDir, "split.md"), splitTable(report));
       }
-  const table = splitTable(report);
-  writeFileSync(path.join(outDir, "split.md"), table);
-  console.log(table);
+    }
+  console.log(splitTable(report));
 }
 
 /** A description of this machine for the table's header. */
@@ -1150,6 +1162,7 @@ async function main() {
     return usage(`--rounds must be a whole number of 1 or more`);
   if (!args.a && (args["a-zip"] || args["label-a"])) return usage("--a-zip and --label-a need --a");
   const watch = args.watch === true;
+  if (watch && args.split !== undefined) return usage("--watch does nothing to a split");
   const repo = path.resolve(import.meta.dirname, "..");
   const builds = {
     a: args.a

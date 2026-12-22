@@ -197,11 +197,13 @@ export async function framesDuring(page, fn) {
  * The longest frame while the mouse wheel scrolls the tree `notches` times, 100 px each, one per 16 ms, as a person
  * spins it (scroll.spec.ts), the pointer over the tree. Null when there is no tree within 5 s. Leaves the tree scrolled
  * back to the top: a virtual list draws only what is in view, so the next probe could not find its folder.
+ * With `timed` false it only scrolls, with no frame log, and gives null.
  * @param {Page} page
  * @param {number} [notches]
+ * @param {boolean} [timed]
  * @returns {Promise<{ frameMs: number | null }>}
  */
-export async function scrollTree(page, notches = 60) {
+export async function scrollTree(page, notches = 60, timed = true) {
   // The tree's scroller is its parent, and stays where the view is however far it has scrolled.
   const box = await page
     .locator(TREE)
@@ -210,13 +212,16 @@ export async function scrollTree(page, notches = 60) {
     .catch(absent);
   if (!box) return { frameMs: null };
   await page.mouse.move(box.x + 120, box.y + 200);
-  const { frameMs } = await framesDuring(page, async () => {
+  const scroll = async () => {
     for (let i = 0; i < notches; i++) {
       await page.mouse.wheel(0, 100);
       await sleep(16);
     }
     await sleep(300);
-  });
+  };
+  const frameMs = timed
+    ? (await framesDuring(page, scroll)).frameMs
+    : await scroll().then(() => null);
   await page.evaluate((s) => {
     const scroller = document.querySelector(s)?.parentElement;
     if (scroller) scroller.scrollTop = 0;
