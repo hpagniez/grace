@@ -369,6 +369,21 @@ pub fn project(name: &str) -> Result<PathBuf> {
     Ok(to)
 }
 
+/// A project of `features` features of one scenario each, in one folder.
+pub fn many_features(features: usize) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("grace-e2e-many-{}-{features}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    for i in 0..features {
+        std::fs::write(
+            dir.join("tests").join(format!("feature-{i:03}.feature")),
+            format!("Feature: feature {i}\n\nScenario: scenario {i}\n  * def x = {i}\n"),
+        )
+        .unwrap();
+    }
+    dir
+}
+
 impl App {
     /// Starts Grace with a fresh data folder (`GRACE_USER_DATA`), its window on a screen other than the main one
     /// (`GRACE_E2E_SCREEN`, read by the `e2e` feature), as `e2e/helpers.ts` `launch()` does.
