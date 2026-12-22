@@ -259,16 +259,13 @@ export function newestEventsFile(dataDir, project) {
 }
 
 /**
- * How long after Karate's last test the page showed "Finished", in ms, on one clock: the big-project note's method.
- * Karate's last test is the newest depth-0 `SCENARIO_EXIT` in `eventsFile`. Null when the page never showed it (no
- * outcome element, or the run is not over) or there is no event file or no test in it. Call it once the run is over.
- * @param {Page} page
+ * When Karate's last test ended, in Unix ms: the newest depth-0 `SCENARIO_EXIT` in `eventsFile`. Null when there is no
+ * event file or no test in it.
  * @param {string | null} eventsFile
- * @returns {Promise<number | null>}
+ * @returns {number | null}
  */
-export async function finishedLagMs(page, eventsFile) {
-  const shownAt = await page.evaluate(() => /** @type {any} */ (window).bench?.finishedAt ?? null);
-  if (shownAt === null || eventsFile === null) return null;
+export function lastTestExit(eventsFile) {
+  if (eventsFile === null) return null;
   let text;
   try {
     text = readFileSync(eventsFile, "utf8");
@@ -282,5 +279,19 @@ export async function finishedLagMs(page, eventsFile) {
     .map((line) => JSON.parse(line))
     .filter((e) => e.data.callDepth === 0)
     .map((e) => /** @type {number} */ (e.timeStamp));
-  return exits.length ? Math.round(shownAt - Math.max(...exits)) : null;
+  return exits.length ? Math.max(...exits) : null;
+}
+
+/**
+ * How long after Karate's last test (`lastTestExit`) the page showed "Finished", in ms, on one clock: the big-project
+ * note's method. Null when the page never showed it (no outcome element, or the run is not over) or there is no event
+ * file or no test in it. Call it once the run is over.
+ * @param {Page} page
+ * @param {string | null} eventsFile
+ * @returns {Promise<number | null>}
+ */
+export async function finishedLagMs(page, eventsFile) {
+  const shownAt = await page.evaluate(() => /** @type {any} */ (window).bench?.finishedAt ?? null);
+  const last = shownAt === null ? null : lastTestExit(eventsFile);
+  return last === null ? null : Math.round(shownAt - last);
 }
