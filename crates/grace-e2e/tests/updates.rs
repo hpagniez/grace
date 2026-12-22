@@ -728,63 +728,6 @@ fn a_click_goes_where_the_node_is_now() {
     .unwrap();
 }
 
-/// TEMPORARY (#461): whether the dialog slides on Windows' runner, and where a click from the first tree lands. With
-/// the system's own animation setting, then with motion forced on. Always fails, so libtest prints the record.
-#[cfg(windows)]
-#[test]
-#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
-fn probe_461_windows_slide() {
-    let saved = |t: &Node| {
-        t.all()
-            .into_iter()
-            .find(|n| n.role == Role::RadioButton && n.name.starts_with("Use the data you had in"))
-            .cloned()
-    };
-    let y = |t: &Node| saved(t).and_then(|r| r.rect).map_or(-1, |r| r.y);
-    let mut out = String::new();
-    for motion in [None, Some("0")] {
-        let mut missed = 0;
-        for i in 0..20 {
-            let mut env = vec![("GRACE_E2E_VIEW", "switch-install")];
-            env.extend(motion.map(|m| ("GRACE_REDUCE_MOTION", m)));
-            let app = App::launch_with(&env).unwrap();
-            let start = std::time::Instant::now();
-            let first = app
-                .wait_for("the dialog", WAIT, |t| has(t, Role::Button, "Cancel"))
-                .unwrap();
-            let seen = start.elapsed().as_millis();
-            // half the runs click at once, half read on, since a click's glide hides the slide
-            let mut reads = vec![];
-            if i % 2 == 1 {
-                for _ in 0..8 {
-                    reads.push(format!(
-                        "{}ms:{}",
-                        start.elapsed().as_millis() - seen,
-                        y(&app.tree().unwrap())
-                    ));
-                }
-            }
-            let radio = saved(&first).unwrap();
-            app.click(&radio).unwrap();
-            let ok = app
-                .wait_for("checked", Duration::from_secs(3), |t| {
-                    saved(t).is_some_and(|r| r.states.checked)
-                })
-                .is_ok();
-            missed += usize::from(!ok);
-            let rest = saved(&app.tree().unwrap()).and_then(|r| r.rect);
-            out.push_str(&format!(
-                "motion={motion:?} #{i} {} read={:?} rest={rest:?} seen at {seen}ms {}\n",
-                if ok { "HIT" } else { "MISS" },
-                radio.rect,
-                reads.join(" "),
-            ));
-        }
-        out.push_str(&format!("motion={motion:?}: {missed} of 20 missed\n"));
-    }
-    panic!("probe #461\n{out}");
-}
-
 /// The install's progress dialog, which the e2e build opens on `GRACE_E2E_VIEW`: an e2e build is not packaged and
 /// installs nothing (R13.1). R8: the title, the bar with its value and name, the step's words, Cancel; none at the
 /// hand-over; a failure's message with the release page and Close.
