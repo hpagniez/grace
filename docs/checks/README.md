@@ -2,6 +2,7 @@
 
 # Checks
 
+- 2026-12-22 [GPUI Grace check: why the release rehearsal read a miss](2026-12-22-gpui-p6-rehearsal-misses.md): Rehearsal misses: drawing doubles GPUI's 2,000-test CPU with no graphics card, full cores stall it, select paint clocks differ, Java gap not reproduced
 - 2026-12-07 [GPUI Grace check: phase P5's exit](2026-12-07-gpui-p5-exit.md): P5 exit: update, rollback, regressions and contract pass; the debug pause that ended after 10 s holds with #456; a few looks are still unjudged
 - 2026-11-26 [GPUI Grace check: phase P4's exit](2026-11-26-gpui-p4-exit.md): P4 exit: #236, listener and real build tools pass; watch idle 109 vs 94 ms a minute on and off; debugger by hand and #407 not run
 - 2026-11-25 [GPUI Grace check: phase P3's exit](2026-11-25-gpui-p3-exit.md): P3 exit: HTTP tab 33 ms at 10,000 tests; VS Code, save, cURL pass; Escape did not cancel a tab drag (fixed by #397); by-ear check not run
