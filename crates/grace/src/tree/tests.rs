@@ -1127,4 +1127,27 @@ fn marks_the_feature_and_the_scenario_holding_a_breakpoint(cx: &mut TestAppConte
     assert!(dotted(&mut cx).is_empty());
 }
 
+/// The bench's `start.tree.*` (P6 plan, slice 1): `tree_shown` once, when the rows first draw, and only with the
+/// probe on.
+#[gpui::test]
+fn the_probe_marks_the_tree_shown_once_when_its_rows_first_draw(cx: &mut TestAppContext) {
+    crate::probe::testing::set_on(true);
+    let mut finding = state("/p", &["a"]);
+    finding.tree = None;
+    let (h, mut cx, _tree) = setup(cx, finding);
+    assert!(crate::probe::testing::marks().is_empty(), "no rows yet");
+    h.set(&mut cx, state("/p", &["a"]));
+    h.set(&mut cx, state("/p", &["a", "b"]));
+    assert_eq!(crate::probe::testing::marks(), ["tree_shown"]);
+    crate::probe::testing::set_on(false);
+}
+
+#[gpui::test]
+fn the_tree_marks_nothing_without_grace_probe(cx: &mut TestAppContext) {
+    crate::probe::testing::set_on(false);
+    let (h, mut cx, _tree) = setup(cx, state("/p", &["a"]));
+    h.set(&mut cx, state("/p", &["a", "b"]));
+    assert!(crate::probe::testing::marks().is_empty());
+}
+
 mod step_debugger;

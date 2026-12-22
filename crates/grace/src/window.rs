@@ -46,6 +46,8 @@ pub struct GraceWindow {
     pub open_focus: gpui::FocusHandle,
     /// The first frame was asked for: the probe's `first_frame` follows it (`crate::probe`).
     painted: bool,
+    /// The bench's `a11y_active` is marked: once a start.
+    a11y_probed: bool,
     /// The pending save of the window's bounds; a newer move replaces it.
     save: Option<Task<()>>,
     /// Where the window's bounds are saved from (`window_state`), shared with the save on close.
@@ -85,6 +87,7 @@ impl GraceWindow {
             focus: cx.focus_handle(),
             open_focus: cx.focus_handle(),
             painted: false,
+            a11y_probed: false,
             save: None,
             frame: Rc::default(),
             progress: None,
@@ -308,6 +311,12 @@ impl Render for GraceWindow {
         // root sets it to its text size, 13 px, which shrank every rem size (`gap_2`, `text_xs`, ...) by a fifth
         // (#321). Kit's root sets it before this view renders, and the frame lays out after both.
         window.set_rem_size(px(REM));
+        // GPUI redraws the whole window when an accessibility client connects: from then on views draw without their
+        // cache (`cached_as`), so the bench fails a measured round that prints this
+        if probe::on() && !self.a11y_probed && window.is_a11y_active() {
+            self.a11y_probed = true;
+            probe::mark("a11y_active");
+        }
         if !self.painted {
             self.painted = true;
             if probe::on() {

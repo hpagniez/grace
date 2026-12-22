@@ -2,6 +2,7 @@
 //! Java, Karate and the vendored `listener.jar`.
 use super::*;
 use crate::karate::tree::find_node;
+use crate::mask::Masker;
 use crate::model::env::parse_properties_edit;
 use crate::model::events::{Breakpoint, DebugCommand};
 use serde_json::json;
@@ -386,4 +387,109 @@ fn gives_a_reloaded_window_the_breakpoints_and_refuses_a_line_of_no_feature() {
     }
     t.runner.toggle_breakpoint("debug.feature", 8);
     assert_eq!(t.last("breakpoints")["breakpoints"], serde_json::json!([]));
+}
+
+// #293: a secret of each kind of character in a `json` variable, a logged body and an HTTP call's bodies, as the bundled
+// Karate writes them. Grace saves only printable ASCII values (`property_value_error`), so these cannot be saved as
+// secrets: the run has none, and its real events go through a masker of them here, as the runner's would.
+#[test]
+fn masks_a_secret_of_every_kind_inside_json() {
+    let (t, root) = open("debug");
+    fs::write(
+        root.join("echo.feature"),
+        "@ignore\nFeature: echo\n\n  Scenario:\n    * def response = request\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("escapes.feature"),
+        "Feature: escapes\n\n  Scenario: escapes\n    \
+         * def server = karate.start('echo.feature')\n    \
+         * def c = function(n){ return 'a' + String.fromCharCode(n) + 'b' }\n    \
+         * def l = karate.map([11, 31, 127, 133, 159, 8232, 8233, 8364, 9, 34, 92], c)\n    \
+         * l.push('a' + String.fromCharCode(55357, 56898) + 'b')\n    \
+         * def s = { list: '#(l)' }\n    \
+         * print s\n    \
+         * karate.log(s)\n    \
+         * url 'http://localhost:' + server.port + '/echo'\n    \
+         * request s\n    \
+         * method post\n    \
+         * print 'done'\n",
+    )
+    .unwrap();
+    t.runner.refresh().unwrap();
+    t.runner.toggle_breakpoint("escapes.feature", 14);
+    let secrets = [
+        "a\u{b}b",
+        "a\u{1f}b",
+        "a\u{7f}b",
+        "a\u{85}b",
+        "a\u{9f}b",
+        "a\u{2028}b",
+        "a\u{2029}b",
+        "a\u{20ac}b",
+        "a\tb",
+        "a\"b",
+        "a\\b",
+        "a\u{1f642}b",
+    ];
+    let done = debug(&t, &t.key("escapes"));
+    nth(&t, 1);
+    t.runner.debug_command(DebugCommand::Continue);
+    finished(done);
+    let masker = Masker::new(&secrets);
+    let events: Vec<Value> = t
+        .events()
+        .into_iter()
+        .map(|mut e| {
+            masker.mask_event(&mut e);
+            serde_json::to_value(e).unwrap()
+        })
+        .collect();
+    let of = |kind: &str| -> Vec<&Value> { events.iter().filter(|e| e["type"] == kind).collect() };
+    let paused = &of("debugPaused")[0]["paused"]["vars"];
+    let value = paused.as_array().unwrap().iter().find(|v| v["name"] == "s").unwrap()["value"]
+        .as_str()
+        .unwrap();
+    let all_masked = |text: &str, what: &str| {
+        let list: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("{what}: {e}: {text}"));
+        assert_eq!(list["list"], json!(vec!["****"; 12]), "{what}: {text}");
+    };
+    all_masked(value, "the variable");
+    let logs: Vec<String> = of("steps")
+        .iter()
+        .flat_map(|e| e["steps"].as_array().unwrap().clone())
+        .filter_map(|s| s["log"].as_str().map(str::to_string))
+        .filter(|l| l.contains("\"list\""))
+        .collect();
+    // `print s` and `karate.log(s)` write a body each, the call its request and response
+    assert_eq!(logs.len(), 3, "{logs:?}");
+    for log in &logs {
+        assert_eq!(
+            log.matches("****").count(),
+            12 * if log.contains("request:") { 2 } else { 1 },
+            "{log}"
+        );
+    }
+    let calls = of("calls");
+    let call = &calls.last().unwrap()["calls"][0];
+    all_masked(call["requestBody"].as_str().unwrap(), "the request");
+    all_masked(call["responseBody"].as_str().unwrap(), "the response");
+    // no escaped form is left anywhere, nor a raw secret
+    let sent = Value::Array(events.clone()).to_string();
+    for form in [r"a\\u", r"a\\t", r#"a\\\"b"#, r"a\\\\b"] {
+        assert!(!sent.contains(form), "{form}");
+    }
+    let mut texts = vec![];
+    fn strings(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(s.clone()),
+            Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+            Value::Object(o) => o.values().for_each(|v| strings(v, out)),
+            _ => {}
+        }
+    }
+    events.iter().for_each(|e| strings(e, &mut texts));
+    for secret in secrets {
+        assert!(!texts.iter().any(|s| s.contains(secret)));
+    }
 }
