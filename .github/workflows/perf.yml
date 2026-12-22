@@ -24,7 +24,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.rehearsal && '-rehearsal' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -152,14 +152,7 @@ jobs:
         working-directory: head
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: 1.0.0-rc.9
-        run: |
-          zip="../previous/Grace-win32-x64-$VERSION.zip"
-          gh release download "v$VERSION" --pattern "$(basename "$zip")" --dir ../previous
-          unzip -q "$zip" -d ../previous/app
-          node bench/bench.mjs --release --a ../previous/app/Grace.exe --a-zip "$zip" --label-a "$VERSION" \
-            --b out/gpui/Grace-win32-x64/Grace.exe --b-zip out/gpui/make/*.zip --label-b "head $(git rev-parse --short=7 HEAD)" --out bench-out
+        run: cargo xtask bench-release 1.0.0-rc.9
       # a bench that measured but could not stop an app exits 1 after writing the table: still show it
       - name: summary
         if: ${{ !cancelled() && hashFiles('head/bench-out/bench.md') != '' }}

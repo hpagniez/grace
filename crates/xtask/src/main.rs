@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod audit;
+mod bench_release;
 mod docs;
 mod listener;
 mod package_gpui;
@@ -17,6 +18,8 @@ const USAGE: &str = "usage: cargo xtask <command>
 
 commands:
   audit        npm audit at level high, less the advisories listed in crates/xtask/src/audit.rs, each with its reason
+  bench-release the release benchmark of the packaged GPUI Grace against a released version, downloaded with gh
+               into out/previous/ (Windows, after package-gpui): <version>
   check-rules  the agent rules files stay within their limits, and the docs keep their frontmatter and indexes
   check-pr     the pull request follows the way of working; in CI it reads HEAD_REF, BASE_REF, BASE_SHA, HEAD_SHA,
                EVENT_NAME and PR_BODY, without them it checks the branch in hand against origin/develop
@@ -33,6 +36,7 @@ commands:
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("audit") => ExitCode::from(audit::run()),
+        Some("bench-release") => ExitCode::from(bench_release::run_command(std::env::args().nth(2))),
         Some("check-rules") => ExitCode::from(rules::run()),
         Some("check-pr") => ExitCode::from(pr::run()),
         Some("docs") => ExitCode::from(docs::run()),

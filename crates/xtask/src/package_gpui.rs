@@ -109,7 +109,7 @@ pub fn layout(exe: &Path, vendor: &Path, licenses: &[(&str, PathBuf)], out: &Pat
     fs::write(resources.join(APP_FILES), listed).map_err(fail)
 }
 
-/// Windows' own bsdtar, which writes a zip with `-a`: never one found on PATH (Git's GNU tar cannot).
+/// Windows' own bsdtar, which writes a zip with `-a` and reads one: never one found on PATH (Git's GNU tar cannot).
 fn tar() -> PathBuf {
     let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     Path::new(&system).join("System32").join("tar.exe")
@@ -130,7 +130,13 @@ pub fn zip(dir: &Path, zip: &Path) -> Result<(), String> {
     run(&mut tar)
 }
 
-fn run(command: &mut Command) -> Result<(), String> {
+/// Unpacks `zip` into the new folder `dir`.
+pub(crate) fn unzip(zip: &Path, dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    run(Command::new(tar()).arg("-xf").arg(zip).current_dir(dir))
+}
+
+pub(crate) fn run(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
     match command.status() {
         Ok(s) if s.success() => Ok(()),
@@ -331,8 +337,7 @@ mod tests {
         let file = dir.0.join("make").join(zip_name("1.0.0-rc.9"));
         zip(&dir.0.join("out"), &file).unwrap();
         let unpacked = dir.0.join("unpacked");
-        fs::create_dir_all(&unpacked).unwrap();
-        run(Command::new(tar()).arg("-xf").arg(&file).current_dir(&unpacked)).unwrap();
+        unzip(&file, &unpacked).unwrap();
         assert_eq!(listed(&unpacked), ["Grace.exe", "resources"]);
         let asar = unpacked.join("resources").join("app.asar");
         assert_eq!(fs::metadata(asar).unwrap().len(), 0);
