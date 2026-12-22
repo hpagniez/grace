@@ -270,6 +270,74 @@ describe("Run all", () => {
   });
 });
 
+const CONTROLS = {
+  runAll: { x: 300.4, y: 40 },
+  feature: { x: 10, y: 100 },
+  folder: { x: 11, y: 28 },
+  tests: [
+    { x: 12, y: 124 },
+    { x: 12, y: 148 },
+  ],
+  tree: { x: 200, y: 200 },
+  http: { x: 13, y: 500 },
+  console: { x: 14, y: 500 },
+};
+
+describe("an action's .paint", () => {
+  it("is the time from the input to the first frame drawn after it took effect", async () => {
+    const probes = probeReader();
+    // what Grace marks after each input, in ms since it: a frame drawn before the click took effect is not its frame
+    const marks: [string, number][][] = [
+      [
+        ["frame", 5],
+        ["selected", 20],
+        ["frame", 40],
+        ["frame", 56],
+      ], // selecting a test
+      [
+        ["toggled", 1],
+        ["frame", 2],
+      ], // closing the top folder, which is not measured
+      [
+        ["frame", 3],
+        ["toggled", 9],
+        ["frame", 31],
+      ], // opening it
+      [
+        ["tree_scrolled", 4],
+        ["frame", 6],
+      ],
+      [
+        ["frame", 8],
+        ["frame", 16],
+        ["panel_shown", 18],
+        ["frame", 25],
+      ], // the HTTP tab
+      [
+        ["panel_shown", 1],
+        ["frame", 2],
+      ], // back to Console
+    ];
+    let sent = 0;
+    const drive = async () => {
+      sent += 1000;
+      for (const [name, after] of marks[sent / 1000 - 1]) probes.feed({ name, ms: sent + after });
+      return String(sent);
+    };
+    const ping = async () => async () => 1;
+    const got = await smoothActions(
+      { pid: 7, probes },
+      { drive, ping },
+      { state: "run", controls: CONTROLS },
+    );
+    expect(got).toMatchObject({
+      "smooth.select.run.paint": 40,
+      "smooth.expand.run.paint": 31,
+      "smooth.http.run.paint": 25,
+    });
+  });
+});
+
 /**
  * GPUI Grace and grace-drive as processes that only talk as they do (LF-06): a script that prints the probes it is
  * started with, then whatever is added to `say` in its data folder, until it is stopped.
@@ -289,18 +357,6 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
       while (said < lines.length) probe(lines[said++]);
     }, 5);`;
   const at = { x: 40, y: 60 };
-  const CONTROLS = {
-    runAll: { x: 300.4, y: 40 },
-    feature: { x: 10, y: 100 },
-    folder: { x: 11, y: 28 },
-    tests: [
-      { x: 12, y: 124 },
-      { x: 12, y: 148 },
-    ],
-    tree: { x: 200, y: 200 },
-    http: { x: 13, y: 500 },
-    console: { x: 14, y: 500 },
-  };
   let dir = "";
   let stop: (() => Promise<void>) | null = null;
   beforeEach(() => {
@@ -356,11 +412,11 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
     await expect(start(["3", "first_frame"])).rejects.toThrow(/exited \(3\)/);
   });
 
-  it("takes the four actions idle: what was sent, to the first frame after it took effect", async () => {
+  it("takes the four actions idle, each with its own ping", async () => {
     const app = await start(["stays", "first_frame", "tree_shown"]);
     const { calls, ...h } = hands([
       ["toggled", "frame"],
-      ["frame", "selected", "frame"], // a frame drawn before the click took effect is not its frame
+      ["selected", "frame"],
       ["toggled", "frame"],
       ["toggled", "frame"],
       ["tree_scrolled", "frame"],
@@ -379,9 +435,6 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
       "click 13 500",
       "click 14 500",
     ]);
-    const { all } = app.probes;
-    const selected = all.findIndex((p) => p.name === "selected");
-    expect(all[selected + 1].name).toBe("frame");
     expect(Object.keys(got).sort()).toEqual([
       "smooth.expand.idle.frame",
       "smooth.expand.idle.paint",
