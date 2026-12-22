@@ -484,10 +484,10 @@ GPUI Grace's CI is `test.yml`'s `rust` job ([guide R6.5](2026-11-08-gpui-migrati
 
 | ID | Scenario | Proof in GPUI Grace | Ported |
 |---|---|---|---|
-| EN-01 | The package holds one locale | | ☐ |
-| EN-02 | The updater contract does not change | | ☐ |
-| EN-03 | Grace starts on a machine with another language | | ☐ |
-| EN-04 | A file dialog keeps the machine's language | | ☐ |
+| EN-01 | The package holds one locale | GPUI Grace has no locale files: `package_gpui::tests::the_zip_holds_no_locales_folder_and_no_pak_file` (Windows: no `locales` folder and no `.pak` file in the zip) | ☑ |
+| EN-02 | The updater contract does not change | The [P5 contract table](../plans/2026-12-04-gpui-p5-updates-release.md#the-updaters-contract), proven in the [P5 exit record](../checks/2026-12-07-gpui-p5-exit.md#contract): the zip's name with the app at its root, `package_gpui::tests::{names_the_list_and_the_zip_as_the_updaters_do, the_zip_holds_the_empty_app_asar_and_the_folder_at_its_root}`; `resources\app-files.json`, `package_gpui::tests::lists_the_folders_top_level_names_in_app_files_json` and `updates::preflight::tests`. The names listed are GPUI Grace's own (`Grace.exe`, `resources`), and `1.0.0-rc.9` takes them: `test/rc9-updates-to-gpui.test.ts`, AU-20 | ☑ |
+| EN-03 | Grace starts on a machine with another language | No text comes from the system's language: Grace's words are constants and GPUI Kit's its `en`. `grace-e2e/tests/home.rs::a_machine_with_another_language_gets_english` (Linux, French; Windows has no language a test can set for one process); the layout stays left to right on an Arabic or Hebrew system, `grace::tests::the_layout_reads_left_to_right_whatever_the_machines_language`. The scenario's `--lang`, page language and `Intl` date are Chromium's, with no counterpart | ☑ |
+| EN-04 | A file dialog keeps the machine's language | No test: the dialogs are Windows' own (`IFileOpenDialog` and `IFileSaveDialog`, `crates/grace/src/seams.rs`), drawn in Windows' display language, and Grace sets no UI language on its process or on them. For the owner to accept with the other `n/a` rows ([P6 slice 6](../plans/2026-12-12-gpui-p6-cut-over.md#slice-6-the-gates)) | n/a |
 
 ### JJ · Java's JIT
 
@@ -1410,7 +1410,7 @@ Every Vitest file under `src/` at the go decision, with its number of tests. Log
 | `src/renderer/Icon.test.tsx` | 3 | `grace::elements::tests::draws_buttons_icons_and_marks_at_their_sizes`, `grace::assets::tests` ("one child per node" is `n/a`: GPUI draws the Lucide file); [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) | ☑ |
 | `src/renderer/Notice.test.tsx` | 6 | `grace::ui::tests` (6 tests) | ☑ |
 | `src/renderer/Progress.test.tsx` | 18 | `grace::progress::tests` (all 18; the Chromium hold test is replaced by the spring, the palette test by `theme::tests::colours_come_only_from_the_theme`) | ☑ |
-| `src/renderer/PropertiesDialog.test.tsx` | 54 | `grace-core::properties_draft::tests` (20) and `grace::properties::tests` (18), headless; the fade-out group goes (P2 plan, Redesigns); the look tests (spec R19) were checked by eye in the [P5 exit record](../checks/2026-12-07-gpui-p5-exit.md#properties-dialog) but the two secrets warnings, still to be seen | ☐ |
+| `src/renderer/PropertiesDialog.test.tsx` | 54 | `grace-core::properties_draft::tests` (20) and `grace::properties::tests` (18), headless; the fade-out group goes (P2 plan, Redesigns); the look tests (spec R19) were checked by eye in the [P5 exit record](../checks/2026-12-07-gpui-p5-exit.md#properties-dialog) but the two secrets warnings, pictured by `grace-e2e/tests/screens.rs::{screens_secrets_unavailable, screens_secrets_unreadable}` ([P6 slice 5](../plans/2026-12-12-gpui-p6-cut-over.md#slice-5-the-en-us-rows-and-the-two-warnings)) and still to be judged by the owner | ☐ |
 | `src/renderer/Settings.test.tsx` | 43 | `grace::settings::tests` and `grace-e2e/tests/appearance.rs`, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) (6 ported, the radios' accent by eye in PR 6d; the 36 of the Updates section in `grace::settings::tests::updates`, P5 slice 8) | ☑ |
 | `src/renderer/StatusBar.test.tsx` | 18 | `grace::status_bar::tests`, test for test in [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) (6 ported; the 12 of the update marker and version in `grace::status_bar::tests::updates`) | ☑ |
 | `src/renderer/StatusMark.test.tsx` | 8 | `grace::elements::tests` (the statuses, shapes, colours, turning and sizes); [P2 plan, The component tests](../plans/2026-11-09-gpui-p2-main-screen.md#the-component-tests) | ☑ |
