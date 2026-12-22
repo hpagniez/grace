@@ -230,6 +230,9 @@ fn a_secret_that_cannot_be_read_says_so_on_its_row_alone() {
         "{}",
         tree.dump()
     );
+    // The pointer off the qa tab: the next test's Grace opens this dialog under it, and on Windows a click there
+    // with no move first is lost.
+    app.hover(tree.find(&Role::Button, "Settings").unwrap()).unwrap();
 }
 
 /// `openWithSecret`: the env project in qa with the secret api.token saved for it.
