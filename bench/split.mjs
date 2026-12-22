@@ -10,8 +10,8 @@ import { median } from "./stats.mjs";
 /**
  * What a split does around Run all. `idle`: the four actions before it. `run`: the actions during it. `timed`: the
  * bench's own timing, GPUI Grace's pings and Electron Grace's frame log. `hidden`: the window is minimised for the run,
- * so nothing is drawn. `late`: the actions wait for the run's own Java, which comes after its dry run's. `roomy`: that
- * Java is kept to half the cores before they start, so Grace has the others. `stay`: the HTTP tab is left open, where the
+ * so nothing is drawn. `late`: the actions wait for the run's own Java, which comes after its dry run's, and for its
+ * cores to be set, to every one. `roomy`: they are set to half of them, so Grace has the others. `stay`: the HTTP tab is left open, where the
  * bench goes back to the Console. Every split opens the first feature, on both apps; Electron Grace selects it too.
  * @typedef {{ idle: boolean, run: Action[], timed: boolean, hidden?: true, late?: true, roomy?: true, stay?: true }} Plan
  */
@@ -241,6 +241,14 @@ export function javaArgs({ vmArgs, classPath, command }, outDir) {
   run[run.indexOf("-o") + 1] = outDir;
   return [...vmArgs.split(" ").filter(Boolean), "-cp", classPath, ...run];
 }
+
+/**
+ * The cores a `late` split sets its Java to, as a bit mask: half of them with `roomy`, else every one, so that the two
+ * differ by the cores alone and not by the setting's own time and CPU.
+ * @param {Plan} plan
+ * @param {number} cores the machine's
+ */
+export const javaCores = ({ roomy }, cores) => 2 ** (roomy ? Math.max(1, cores >> 1) : cores) - 1;
 
 /**
  * The details pane on the screen, from where the controls around it are.

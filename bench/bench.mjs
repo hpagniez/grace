@@ -72,6 +72,7 @@ import {
   gcStats,
   held,
   javaArgs,
+  javaCores,
   parseSplits,
   RUNS,
   splitTable,
@@ -787,10 +788,9 @@ function runWatch(key, plan) {
       const { collections, gcMs, heapMB, metaspaceMB } = java;
       put("jvm", { collections, gcMs, heapMB, metaspaceMB });
     },
-    /** Waits for the run's own Java, and with `roomy` keeps it to half the cores: rejects when it cannot. */
+    /** Waits for the run's own Java and sets its cores (split.mjs `javaCores`): rejects when it cannot. */
     async runsJava() {
-      const pid = await ownJava();
-      if (plan.roomy) await keepTo(pid, 2 ** Math.max(1, os.cpus().length >> 1) - 1);
+      await keepTo(await ownJava(), javaCores(plan, os.cpus().length));
       values["actions.after"] = Date.now() - timeline[0].at;
     },
     /** Minimises the window until the run's own Java has gone: nothing is drawn meanwhile. */

@@ -8,7 +8,9 @@ import {
   gcStats,
   held,
   javaArgs,
+  javaCores,
   parseSplits,
+  RUNS,
   splitTable,
   threadCpu,
 } from "./split.mjs";
@@ -187,6 +189,16 @@ describe("javaArgs", () => {
     expect(javaArgs(java, "new")).toEqual(
       "-Xms64m -Xmx2g -cp karate.jar;p io.karatelabs.Main run -w p -o new -T 5 p".split(" "),
     );
+  });
+});
+
+describe("javaCores", () => {
+  it("gives roomy's Java half the cores and late's every one, both set the same way", () => {
+    expect(javaCores(RUNS.roomy, 4)).toBe(0b0011);
+    expect(javaCores(RUNS.late, 4)).toBe(0b1111);
+    expect(javaCores(RUNS.roomy, 1)).toBe(1);
+    // `late` is `roomy` but for the cores
+    expect({ ...RUNS.late, roomy: true }).toEqual(RUNS.roomy);
   });
 });
 
