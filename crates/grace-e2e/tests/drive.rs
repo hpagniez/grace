@@ -1,5 +1,6 @@
-//! `grace-drive`, the bench's helper (P6 plan, slices 1 and 3): `locate` finds Run all where a real click starts the run,
-//! `key` and `wheel` reach the window, and `ping` times its answers. Windows only, as the helper. They start the real app, so they are ignored by
+//! `grace-drive`, the bench's helper (P6 plan, slices 1, 3 and 5b): `locate` finds Run all where a real click starts the
+//! run, `key` and `wheel` reach the window, `ping` times its answers, `watch` times a click to the screen's pixels and
+//! `show` minimises the window. Windows only, as the helper. They start the real app, so they are ignored by
 //! `cargo test --workspace`; `scripts/e2e-gpui.sh` runs them.
 #![cfg(windows)]
 use std::io::{BufRead as _, BufReader};
@@ -132,8 +133,10 @@ fn ping_times_the_windows_answers_until_the_stop_file_or_the_windows_end() {
     };
     let (mut child, mut out) = ping();
     std::fs::write(&stop, "").unwrap();
-    let longest: u64 = out.next().unwrap().unwrap().parse().unwrap();
-    assert!(longest < 20_000, "{longest} ms");
+    let said = out.next().unwrap().unwrap();
+    let (longest, asked) = said.split_once(' ').unwrap();
+    assert!(longest.parse::<u64>().unwrap() < 20_000, "{longest} ms");
+    check_sent_now(asked);
     assert!(child.wait().unwrap().success());
     std::fs::remove_file(&stop).unwrap();
     // no stop file: it ends with the window, not never
@@ -142,6 +145,47 @@ fn ping_times_the_windows_answers_until_the_stop_file_or_the_windows_end() {
     let ended = child.wait_with_output().unwrap();
     assert!(!ended.status.success());
     assert!(String::from_utf8_lossy(&ended.stderr).contains("the window is gone"));
+}
+
+#[test]
+#[ignore = "starts the app; run with scripts/e2e-gpui.sh"]
+fn watch_times_a_click_to_the_pixels_and_show_minimises_the_window_and_restores_it() {
+    let app = open();
+    let pid = app.pid().to_string();
+    let tabs = ["Tab:HTTP (0)", "Tab:Console"];
+    let found: serde_json::Value = serde_json::from_str(&drive(&["locate", &pid, tabs[0], tabs[1]])).unwrap();
+    let at = |tab: &str, k: &str| found[tab][k].as_i64().unwrap();
+    let middle = |tab: &str| {
+        let half = |k: &str, size: &str| (at(tab, k) + at(tab, size) / 2).to_string();
+        [half("x", "width"), half("y", "height")]
+    };
+    // the click on one tab, seen on the other, which stops looking selected
+    let watch = |tab: &str, seen: &str, how: &str| {
+        let [x, y] = middle(tab);
+        let area = ["x", "y", "width", "height"].map(|k| at(seen, k).to_string());
+        let [left, top, width, height] = &area;
+        let before = pointer();
+        let said = drive(&["watch", &pid, &x, &y, left, top, width, height, how]);
+        assert_eq!(pointer(), before);
+        let ms: Vec<u128> = said.split(' ').map(|n| n.parse().unwrap()).collect();
+        let [sent, shown, longest_look] = ms[..] else {
+            panic!("three numbers, not {said:?}")
+        };
+        check_sent_now(&sent.to_string());
+        assert!(sent <= shown && shown - sent < 5_000 && longest_look < 5_000, "{said}");
+    };
+    watch(tabs[0], tabs[1], "rest");
+
+    check_sent_now(&drive(&["show", &pid, "minimised"]));
+    let [x, y] = middle(tabs[1]);
+    let out = Command::new(env!("CARGO_BIN_EXE_grace-drive"))
+        .args(["click", &pid, &x, &y])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "a minimised window takes no click");
+    check_sent_now(&drive(&["show", &pid, "restored"]));
+    app.wait_for_node(Role::Button, "Run all").unwrap();
+    watch(tabs[1], tabs[0], "move");
 }
 
 #[test]
