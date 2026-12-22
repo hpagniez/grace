@@ -471,6 +471,14 @@ describe("a stand-in process", { timeout: 60_000 }, () => {
     expect(got["smooth.select.idle.paint"]).toBeNull();
   });
 
+  it("leaves the HTTP tab open when it is asked to", async () => {
+    const app = await start(["stays", "first_frame", "tree_shown"]);
+    const { calls, ...h } = hands([["panel_shown", "frame"]]);
+    const what = { state: "run" as const, controls: CONTROLS, only: ["http"], stay: true };
+    await smoothActions(app, h, what);
+    expect(calls).toEqual(["click 13 500"]);
+  });
+
   it("whose run ends before an action leaves that action unmeasured", async () => {
     const app = await start(["stays", "first_frame", "tree_shown"]);
     const { calls, ...h } = hands([["selected", "frame", "run_over"]]);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  answers,
   detailsRegion,
   drawing,
   firstFrame,
@@ -60,6 +61,17 @@ describe("drawing", () => {
 describe("held", () => {
   it("says what the thread did while it left a question unanswered", () => {
     expect(held(MARKS, 104, 40)).toEqual({ build: 4, present: 22, apply: 3, other: 11 });
+  });
+});
+
+describe("answers", () => {
+  it("breaks up the time from what a click changed to the frame that shows it", () => {
+    expect(answers(MARKS)).toEqual([{ name: "selected", at: 150, wait: 1, build: 4, present: 5 }]);
+  });
+
+  it("leaves out a click whose frame never came, and marks that are no click's", () => {
+    expect(answers(MARKS.slice(0, 7))).toEqual([]);
+    expect(answers([{ name: "tree_shown", ms: 1 }, ...MARKS.slice(0, 3)])).toEqual([]);
   });
 });
 

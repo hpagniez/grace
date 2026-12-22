@@ -414,13 +414,17 @@ export async function locateControls(app, drive) {
  * `.paint` is from the input to the first frame that shows it, `.frame` the longest time the window took to answer
  * meanwhile (ADR 0035). Idle, the first feature is opened before, so there are tests to select, and stays open for the
  * run. An action whose run is over before it starts reads null; one that changes nothing rejects. `only` leaves the
- * other actions undone, for `bench.mjs --split`.
+ * other actions undone and `stay` the HTTP tab open, for `bench.mjs --split`.
  * @param {Driven} app
  * @param {Hands} hands
- * @param {{ state: "idle" | "run", controls: Controls, effectMs?: number, only?: string[] }} opts
+ * @param {{ state: "idle" | "run", controls: Controls, effectMs?: number, only?: string[], stay?: boolean }} opts
  * @returns {Promise<Record<string, number | null>>}
  */
-export async function smoothActions(app, { drive, ping }, { state, controls, effectMs, only }) {
+export async function smoothActions(
+  app,
+  { drive, ping },
+  { state, controls, effectMs, only, stay },
+) {
   /** @type {Record<string, number | null>} */
   const got = {};
   for (const action of ["select", "expand", "http"]) got[`smooth.${action}.${state}.paint`] = null;
@@ -464,7 +468,7 @@ export async function smoothActions(app, { drive, ping }, { state, controls, eff
   }
   if (going("http")) {
     await timed("http", () => click("opening the HTTP tab", controls.http, "panel_shown"));
-    await click("going back to Console", controls.console, "panel_shown");
+    if (!stay) await click("going back to Console", controls.console, "panel_shown");
   }
   return got;
 }

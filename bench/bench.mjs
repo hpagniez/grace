@@ -62,6 +62,7 @@ import {
 } from "./probes.mjs";
 import { markdown } from "./report.mjs";
 import {
+  answers,
   detailsRegion,
   drawing,
   firstFrame,
@@ -320,7 +321,12 @@ async function interactiveGpui(exe, { dir }, tag, controls, plan = RUNS.bench, w
       runAll: controls.runAll,
       during: async () => {
         if (plan.hidden) await watch?.hidden(app);
-        return smoothActions(app, hands, { state: "run", controls, only: plan.run });
+        return smoothActions(app, hands, {
+          state: "run",
+          controls,
+          only: plan.run,
+          stay: plan.stay,
+        });
       },
       startSampler: (pid) => {
         const sampler = startSampler(pid, undefined, watch?.sample);
@@ -548,7 +554,8 @@ async function smoothProbes(page, { state, index, total, plan = RUNS.bench }) {
   if (await going("scroll")) got[`smooth.scroll.${state}.frame`] = (await scrollTree(page)).frameMs;
   if (await going("http")) {
     await timed("http", () => clickToPaint(page, tab("http"), selected(tab("http"))));
-    await clickToPaint(page, tab("console"), selected(tab("console")));
+    if (state === "idle" || !plan.stay)
+      await clickToPaint(page, tab("console"), selected(tab("console")));
   }
   return got;
 }
@@ -721,9 +728,20 @@ function runWatch(key, plan) {
   const put = (/** @type {string} */ group, /** @type {Record<string, number>} */ of) => {
     for (const [id, v] of Object.entries(of)) values[`${group}.${id}`] = round1(v);
   };
+  /** Javas already kept to half the cores. */
+  const kept = new Set();
   const javaNow = (/** @type {import("./system.mjs").Proc[]} */ procs) => {
     const file = procs.find((p) => /^java\.exe$/i.test(p.name));
     if (!file) return;
+    if (plan.roomy && !kept.has(file.id)) {
+      kept.add(file.id);
+      const half = 2 ** Math.max(1, os.cpus().length >> 1) - 1;
+      const set = `(Get-Process -Id ${file.id}).ProcessorAffinity = ${half}`;
+      spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", set], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    }
     const dir = path.join(os.tmpdir(), `hsperfdata_${os.userInfo().username}`);
     try {
       java = gcStats(readFileSync(path.join(dir, String(file.id)))) ?? java;
@@ -784,6 +802,36 @@ function runWatch(key, plan) {
       const start = timeline[0]?.at ?? 0;
       const ofRun = marks.filter((m) => m.ms >= start);
       put("draw", drawing(ofRun));
+      // the marks the actions leave, in their order; the feature is opened first, idle
+      const clicks = {
+        select: ["select"],
+        expand: ["close", "expand"],
+        scroll: [],
+        http: ["http", ...(plan.stay ? [] : ["console"])],
+      };
+      const label = (
+        /** @type {string} */ state,
+        /** @type {string[]} */ ids,
+        /** @type {ReturnType<typeof answers>} */ got,
+      ) => {
+        if (ids.length !== got.length)
+          return log(`${got.length} answers ${state}, not ${ids.length}`);
+        for (const [i, id] of ids.entries()) {
+          const { wait, build, present } = got[i];
+          put(`answer.${id}.${state}`, { wait, build, present });
+        }
+      };
+      if (plan.idle)
+        label(
+          "idle",
+          ["feature", "select", "close", "expand", "http", "console"],
+          answers(marks.filter((m) => m.ms < start)),
+        );
+      label(
+        "run",
+        plan.run.flatMap((a) => clicks[a]),
+        answers(ofRun),
+      );
       // the actions' pings end in turn, the run's last
       const names = [...plan.run, "run"];
       if (longest.length === names.length)
@@ -807,9 +855,10 @@ const SETTLED_MS = 700;
  * @param {string} exe
  * @param {Project} project
  * @param {import("./gpui.mjs").Controls | null} located null for Electron Grace
+ * @param {string} outDir where a picture of a page that failed goes
  * @returns {Promise<Values>}
  */
-async function paintSplit(exe, { dir, rows }, located) {
+async function paintSplit(exe, { dir, rows }, located, outDir) {
   /** @type {Values} */
   const out = {};
   const app = located
@@ -824,7 +873,8 @@ async function paintSplit(exe, { dir, rows }, located) {
     if (gpui) await click(/** @type {NonNullable<typeof located>} */ (located).feature);
     else {
       await treeRows(page, rows);
-      await page.locator(`${NODE}[data-kind=feature]`).first().locator("button").nth(1).click();
+      // its chevron, as on GPUI Grace: a click on its name would select it, and fill the details pane
+      await page.locator(`${NODE}[data-kind=feature]`).first().locator("button").first().click();
       await treeRows(page, rows + 1);
       await instrument(page);
       controls = await pageControls(app);
@@ -862,6 +912,12 @@ async function paintSplit(exe, { dir, rows }, located) {
         out[`${id}.handled`] = took.ms - sent;
         out[`${id}.own`] = frame.ms - sent;
         out[`${id}.first`] = (firstFrame(gpui.probes.all, from, sent) ?? NaN) - sent;
+        const [{ wait, build, present }] = answers(gpui.probes.all.slice(took.at));
+        Object.assign(out, {
+          [`${id}.wait`]: wait,
+          [`${id}.build`]: build,
+          [`${id}.present`]: present,
+        });
         out[`${id}.framesBefore`] = gpui.probes.all
           .slice(from, took.at)
           .filter((m) => m.name === "frame" && m.ms >= sent).length;
@@ -900,6 +956,10 @@ async function paintSplit(exe, { dir, rows }, located) {
     await http("http.run", "move");
     if (gpui) checkNoA11y(gpui);
     return out;
+  } catch (e) {
+    // what the page looked like: the click may have been on something else
+    await app.page?.screenshot({ path: path.join(outDir, "paint-failed.png") }).catch(() => {});
+    throw e;
   } finally {
     await halt(app);
   }
@@ -915,18 +975,15 @@ async function pageControls(/** @type {App} */ app) {
   await page.evaluate(() => {
     const w = /** @type {any} */ (window);
     w.benchAt = new Promise((resolve) =>
-      addEventListener(
-        "mousedown",
-        (e) => resolve([e.screenX - e.clientX, e.screenY - e.clientY]),
-        {
-          capture: true,
-          once: true,
-        },
-      ),
+      addEventListener("wheel", (e) => resolve([e.screenX - e.clientX, e.screenY - e.clientY]), {
+        capture: true,
+        once: true,
+      }),
     );
   });
-  // on the empty details pane, where a click does nothing
-  await drive(["click", String(app.pid), String(windowAt.x + 700), String(windowAt.y + 300)]);
+  // a notch up over the tree, which is at its top: a real event that changes nothing
+  const over = [windowAt.x + 200, windowAt.y + 300].map(String);
+  await drive(["wheel", String(app.pid), ...over, "1"]);
   return page.evaluate(
     async ([tests, top, tree]) => {
       const [dx, dy] = await /** @type {any} */ (window).benchAt;
@@ -1053,7 +1110,7 @@ async function splitBench(list, builds, projects, rounds, outDir) {
           let values;
           /** @type {ReturnType<typeof runWatch>["timeline"] | undefined} */
           let timeline;
-          if (name === "paint") values = await paintSplit(exe, project, controls);
+          if (name === "paint") values = await paintSplit(exe, project, controls, outDir);
           else if (name === "load")
             values = await loadSplit(
               exe,

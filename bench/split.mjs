@@ -10,8 +10,9 @@ import { median } from "./stats.mjs";
 /**
  * What a split does around Run all. `idle`: the four actions before it. `run`: the actions during it. `timed`: the
  * bench's own timing, GPUI Grace's pings and Electron Grace's frame log. `hidden`: the window is minimised for the run,
- * so nothing is drawn.
- * @typedef {{ idle: boolean, run: Action[], timed: boolean, hidden?: true }} Plan
+ * so nothing is drawn. `roomy`: Java is kept to half the cores, so Grace has the others. `stay`: the HTTP tab is left
+ * open, where the bench goes back to the Console.
+ * @typedef {{ idle: boolean, run: Action[], timed: boolean, hidden?: true, roomy?: true, stay?: true }} Plan
  */
 
 /** @type {Action[]} */
@@ -25,11 +26,14 @@ export const RUNS = {
   ping: { idle: false, run: [], timed: true },
   quiet: { idle: false, run: [], timed: false },
   hidden: { idle: false, run: [], timed: false, hidden: true },
-  "idle-actions": { idle: true, run: [], timed: false },
-  "only-select": { idle: true, run: ["select"], timed: false },
-  "only-expand": { idle: true, run: ["expand"], timed: false },
-  "only-scroll": { idle: true, run: ["scroll"], timed: false },
-  "only-http": { idle: true, run: ["http"], timed: false },
+  roomy: { idle: true, run: ACTIONS, timed: true, roomy: true },
+  // each is the one before it and one action, timed as the bench does
+  "idle-actions": { idle: true, run: [], timed: true },
+  "only-select": { idle: true, run: ["select"], timed: true },
+  "only-expand": { idle: true, run: ["expand"], timed: true },
+  "only-scroll": { idle: true, run: ["scroll"], timed: true },
+  "only-http": { idle: true, run: ["http"], timed: true },
+  "http-stay": { idle: true, run: ["http"], timed: true, stay: true },
 };
 /**
  * The splits that are not a run's: `paint`, one click timed by each app's own clock and by the screen's pixels; `load`,
@@ -116,6 +120,32 @@ export function held(marks, at, ms) {
     out.other -= inside;
   }
   return out;
+}
+
+/**
+ * For each click that changed something, from Grace's mark of it to the frame that shows it: the wait until that frame
+ * starts, its build and its present, in ms.
+ * @param {Mark[]} marks
+ */
+export function answers(marks) {
+  const clicks = marks
+    .map((mark, i) => ({ ...mark, i }))
+    .filter((m) => ["selected", "toggled", "panel_shown"].includes(m.name));
+  return clicks.flatMap(({ name, ms, i }) => {
+    const next = (/** @type {string} */ of, /** @type {number} */ from) =>
+      marks.findIndex((m, j) => j > from && m.name === of);
+    const draw = next("draw", i);
+    const painted = draw < 0 ? -1 : next("painted", draw);
+    const frame = painted < 0 ? -1 : next("frame", painted);
+    if (frame < 0) return [];
+    return {
+      name,
+      at: ms,
+      wait: marks[draw].ms - ms,
+      build: marks[painted].ms - marks[draw].ms,
+      present: marks[frame].ms - marks[painted].ms,
+    };
+  });
 }
 
 /**
