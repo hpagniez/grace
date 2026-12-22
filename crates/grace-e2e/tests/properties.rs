@@ -3,7 +3,7 @@
 //! list item named by its name in the list "Properties".
 //!
 //! A secret needs the system's secret storage, which Grace has on Windows only (migration guide R5.3): the tests that
-//! save one are Windows', and on Linux `without_secret_storage_no_secret_can_be_saved` checks the dialog says so.
+//! save one are Windows'. `without_secret_storage_no_secret_can_be_saved` checks the dialog says there is none.
 //! They start the real app, so they are ignored by `cargo test --workspace`; `scripts/e2e-gpui.sh` runs them.
 use std::path::{Path, PathBuf};
 use std::time::Duration;

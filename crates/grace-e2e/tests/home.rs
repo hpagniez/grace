@@ -327,7 +327,7 @@ fn home_is_disabled_during_a_run() {
         .unwrap();
 }
 
-/// EN-03: no text comes from the system's language. Linux only: there the environment sets the language of one process;
+/// EN-03: Grace's words do not follow the system's language (the system's own error text does). Linux only: there the environment sets the language of one process;
 /// Windows offers no such way.
 #[cfg(not(windows))]
 #[test]
