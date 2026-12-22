@@ -4,6 +4,7 @@
 
 ## Accepted
 
+- 0035 [Judge a GPUI build's bench on what it can measure](0035-judge-a-gpui-build-on-what-it-can-measure.md)
 - 0034 [Ship an empty `resources\app.asar` in the GPUI zip](0034-ship-an-empty-app-asar-in-the-gpui-zip.md)
 - 0033 [Merge the weekly Cargo bump PRs on their own once all tests pass](0033-merge-the-weekly-cargo-bump-prs-on-green.md)
 - 0032 [Keep the GPUI set, Rust and Cargo.lock on their newest releases](0032-keep-the-gpui-set-rust-and-cargo-lock-current.md)

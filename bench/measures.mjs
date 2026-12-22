@@ -1,6 +1,7 @@
 // The bench's catalogue: every measure id, in table order, with its unit.
 // `release: true` marks a measure only a release-mode bench takes (docs/specs/2026-10-31-light-and-fast.md, R2); a GPUI
-// build takes the minimised ones in every mode. `reported: true` marks one that gets no limit, only its `aim` in the table.
+// build takes the minimised ones in every mode. `reported: true` marks one that gets no limit and never makes a miss:
+// it is only shown in the table.
 
 /** @typedef {{ unit: "MB" | "ms" | "count" | "fps" | "/s", release?: true, reported?: true, aim?: number }} Measure */
 
@@ -15,9 +16,8 @@ const BASE = {
   "idle.memory": { unit: "MB" },
   "idle.cpu.shown": { unit: "ms" },
   "idle.cpu.minimised": { unit: "ms", release: true },
-  // ADR 0031: Grace's own threads while minimised, against 5 a second; the GPU driver's thread apart, never judged. The
-  // first is reported, not judged, until the cut-over (migration guide R7.1): Electron Grace has never been held to it.
-  "idle.wakeups.minimised": { unit: "/s", release: true, reported: true, aim: 5 },
+  // ADR 0031: Grace's own threads while minimised, against 5 a second; the GPU driver's thread apart, never judged.
+  "idle.wakeups.minimised": { unit: "/s", release: true, aim: 5 },
   "idle.wakeups.gpu": { unit: "/s", release: true, reported: true },
 };
 
@@ -34,13 +34,14 @@ for (const action of ["select", "expand", "http"])
   for (const state of ["idle", "run"]) BIG[`smooth.${action}.${state}.paint`] = { unit: "ms" };
 for (const action of ["select", "expand", "http", "scroll"])
   for (const state of ["idle", "run"]) BIG[`smooth.${action}.${state}.frame`] = { unit: "ms" };
-BIG["smooth.run.fps"] = { unit: "fps" };
+// ADR 0035: the frame rate and the page measures say something of Electron Grace only, and are not judged.
+BIG["smooth.run.fps"] = { unit: "fps", reported: true };
 BIG["smooth.run.frame"] = { unit: "ms" };
 Object.assign(BIG, {
-  "page.nodes.open": { unit: "count" },
-  "page.nodes.run": { unit: "count" },
-  "page.heap.open": { unit: "MB" },
-  "page.heap.run": { unit: "MB" },
+  "page.nodes.open": { unit: "count", reported: true },
+  "page.nodes.run": { unit: "count", reported: true },
+  "page.heap.open": { unit: "MB", reported: true },
+  "page.heap.run": { unit: "MB", reported: true },
 });
 
 /** @type {Record<string, Measure>} */

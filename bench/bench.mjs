@@ -688,7 +688,9 @@ async function main() {
     if (!args.commit) return usage("--limits-from needs --commit");
     const report = JSON.parse(readFileSync(args["limits-from"], "utf8"));
     const limits = makeLimits(report, { machine: REFERENCE_MACHINE, commit: args.commit });
-    const missing = Object.keys(MEASURES).filter((id) => !limits.measures[id]);
+    const missing = Object.keys(MEASURES).filter(
+      (id) => !MEASURES[id].reported && !limits.measures[id],
+    );
     if (missing.length) console.error(`no value for ${missing.join(", ")}: they get no limit`);
     writeFileSync(limitsFile, JSON.stringify(limits, null, 2) + "\n");
     return console.error(`wrote ${limitsFile}`);
@@ -794,8 +796,12 @@ async function main() {
     machine: machine(),
     screen,
     builds: {
-      a: builds.a && { label: builds.a.label, exe: shown(builds.a.exe) },
-      b: { label: builds.b.label, exe: shown(builds.b.exe) },
+      a: builds.a && {
+        label: builds.a.label,
+        exe: shown(builds.a.exe),
+        gpui: isGpui(builds.a.exe),
+      },
+      b: { label: builds.b.label, exe: shown(builds.b.exe), gpui: isGpui(builds.b.exe) },
     },
     rounds: results,
     medians: { a: builds.a ? medians("a") : null, b: medians("b") },
