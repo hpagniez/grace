@@ -109,13 +109,15 @@ pub fn scope(base: Option<&str>, git: &dyn Fn(&[&str]) -> Option<String>) -> Res
     Ok(diff.lines().fold(0, |all, path| all | areas(path)))
 }
 
-/// Whether this workflow already ended in success on this commit, as GitHub says through `gh`. `false` when it
-/// cannot be asked: when unsure, everything runs.
+/// Whether this workflow already ended in success for a PR on this commit, as GitHub says through `gh`; a run by hand,
+/// such as `perf`'s rehearsal, stands for none. `false` when it cannot be asked: when unsure, everything runs.
 pub fn passed(repository: &str, workflow: &str, sha: &str, gh: &dyn Fn(&[&str]) -> Option<String>) -> bool {
     if repository.is_empty() || workflow.is_empty() || sha.is_empty() {
         return false;
     }
-    let runs = format!("repos/{repository}/actions/workflows/{workflow}/runs?head_sha={sha}&status=success&per_page=1");
+    let runs = format!(
+        "repos/{repository}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={sha}&status=success&per_page=1"
+    );
     gh(&["api", &runs, "--jq", ".total_count"])
         .is_some_and(|count| count.trim().parse::<u64>().is_ok_and(|count| count > 0))
 }
@@ -350,7 +352,7 @@ mod tests {
             assert_eq!(args[0], "api");
             assert_eq!(
                 args[1],
-                "repos/o/r/actions/workflows/test.yml/runs?head_sha=abc&status=success&per_page=1"
+                "repos/o/r/actions/workflows/test.yml/runs?event=pull_request&head_sha=abc&status=success&per_page=1"
             );
             Some("2\n".to_string())
         };
