@@ -322,6 +322,26 @@ mod tests {
         assert_eq!(named, LICENSES);
     }
 
+    /// EN-01: GPUI Grace has no locale files, so its zip holds no `locales` folder and no `.pak` file.
+    #[cfg(windows)]
+    #[test]
+    fn the_zip_holds_no_locales_folder_and_no_pak_file() {
+        let dir = setup("locales");
+        lay(&dir.0).unwrap();
+        let file = dir.0.join("make").join(zip_name("1.0.0-rc.9"));
+        zip(&dir.0.join("out"), &file).unwrap();
+        let output = Command::new(tar()).arg("-tf").arg(&file).output().unwrap();
+        assert!(output.status.success());
+        let entries = String::from_utf8_lossy(&output.stdout).to_lowercase();
+        assert!(entries.lines().any(|e| e == "grace.exe"), "{entries}");
+        for entry in entries.lines() {
+            assert!(
+                !entry.split('/').any(|part| part == "locales" || part.ends_with(".pak")),
+                "{entry}"
+            );
+        }
+    }
+
     /// ADR 0034: the zip itself holds `resources\app.asar`, empty, as Windows' own `tar.exe` unpacks it.
     #[cfg(windows)]
     #[test]
