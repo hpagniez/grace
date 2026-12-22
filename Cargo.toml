@@ -24,7 +24,8 @@ gpui-kit-assets = "=0.11.0"
 grace-core = { path = "crates/grace-core" }
 
 # The Windows patches of patches/series: the idle patch (the vsync thread sleeps while every window is minimised or
-# hidden, ADR 0030, zed#66221) and the accessibility focus patch (#301). Each is dropped when an upstream release has
+# hidden, ADR 0030, zed#66221), the accessibility focus patch (#301) and the clipboard line ends patch (copied text
+# keeps its LF, #458). Each is dropped when an upstream release has
 # the fix. patches/README.md says how they are rebased.
 [patch.crates-io]
 gpui-pre-windows = { path = "patches/gpui-pre-windows" }

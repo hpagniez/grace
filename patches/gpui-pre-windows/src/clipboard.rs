@@ -179,17 +179,14 @@ fn is_image_format(format: u32) -> bool {
 
 fn write_string(item: &ClipboardString) -> Result<()> {
     // CF_UNICODETEXT is null-terminated, so replace embedded NUL characters with spaces.
-    let text = item.text.replace('\0', " ").replace("\r\n", "\n");
-    // Windows applications expect CRLF line endings in CF_UNICODETEXT.
-    let wide: Vec<u16> = text
-        .replace('\n', "\r\n")
-        .encode_utf16()
-        .chain(Some(0))
-        .collect_vec();
+    // The text goes on the clipboard as given, line endings included (Grace #458): no LF turns into CRLF.
+    let text = item.text.replace('\0', " ");
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect_vec();
     set_clipboard_bytes(&wide, CF_UNICODETEXT.0 as u32)?;
 
     if let Some(metadata) = item.metadata.as_ref() {
-        let hash_bytes = ClipboardString::text_hash(&text).to_ne_bytes();
+        // read_string normalises CRLF to LF before it checks the hash, so hash the normalised text.
+        let hash_bytes = ClipboardString::text_hash(&text.replace("\r\n", "\n")).to_ne_bytes();
         set_clipboard_bytes(&hash_bytes, *CLIPBOARD_HASH_FORMAT)?;
 
         let wide: Vec<u16> = metadata.encode_utf16().chain(Some(0)).collect_vec();

@@ -6,7 +6,11 @@
 
 /// The advisories let through, each with why and since when. Remove an entry once its fix is in `package-lock.json`:
 /// the check says so when npm no longer reports it.
-const ALLOWED: &[(&str, &str)] = &[];
+const ALLOWED: &[(&str, &str)] = &[(
+    "GHSA-rwwr-mcmf-whxp",
+    "plist < 5.0.1 (recursion without limit in its binary parser); on 2026-12-22 @electron/packager, osx-sign and \
+     universal still ask for plist 3; in build tools only: `npm audit --omit=dev` is clean",
+)];
 
 /// A JSON value, as far as the report needs it: `Other` is a number, true, false or null.
 #[derive(Debug, PartialEq)]
